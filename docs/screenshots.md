@@ -186,7 +186,7 @@ Current official requirements checked for these exports:
   250 characters. See [Mozilla's listing guide](https://extensionworkshop.com/documentation/develop/create-an-appealing-listing/).
 
 Prepared copy and manual submission notes are in
-[CHROMEWEBSTORE.md](../CHROMEWEBSTORE.md) and
+[the Chrome listing draft](store-listings/chrome.md) and
 [the Firefox listing draft](store-listings/firefox.md). Check the dashboard's
 current validation again at upload time. Do not upload screenshots advertising
 features before the corresponding release is available.

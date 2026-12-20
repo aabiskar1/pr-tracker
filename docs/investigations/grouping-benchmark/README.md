@@ -1,9 +1,22 @@
 # Grouping investigation runner
 
-One-off evidence for [the investigation](../grouping-performance-usability.md),
-based on `main` at `045386c`. This is not extension code or a new CI benchmark.
-It uses the existing Node 24, Vite, React and Puppeteer dependencies. No manifest,
-project configuration, dependency or production source is changed.
+This runner measures popup interactions with fictional PRs. It uses the
+project's Node 24, Vite, React and Puppeteer dependencies outside CI.
+
+## Reference results
+
+On the [original build](https://github.com/aabiskar1/pr-tracker/commit/045386cbbac8a820a18f2d84b81d9a389e6b6728),
+expanding 200 PRs across 30 repositories took a median 156 ms in Chrome
+(range 127-248 ms). A broad search reopening all matches took a median
+223 ms. Include both cases when comparing changes. These desktop timings
+are observations from one machine, not performance thresholds.
+
+The [original report](https://github.com/aabiskar1/pr-tracker/blob/5a8dc636b38d177fd564f1211e0db8a8137a7f85/docs/investigations/grouping-performance-usability.md)
+describes the hardware and browser versions. [PR #113](https://github.com/aabiskar1/pr-tracker/pull/113)
+addressed the contrast issues. The runner does not establish screen-reader
+usability or high-zoom reflow.
+
+## Reproduce the measurements
 
 From the repository root, with dependencies already available:
 

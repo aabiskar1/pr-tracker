@@ -304,7 +304,7 @@ to `unknown`. When an optional failure is a
 recognized rate limit, the work unit also retains its structured cooldown
 metadata; ordinary optional failures retain no cooldown.
 
-Canonical details alone have a persistent conditional-request pilot. After
+Only canonical details use the [encrypted ETag cache](decisions/002-incremental-refresh.md). After
 `/user` succeeds, `prManager.ts` opens one account/token-scoped encrypted cache
 for the accepted refresh. A work unit still sends its detail GET; an eligible
 entry adds `If-None-Match`. A 304 reconstructs the exact cached response and
@@ -611,10 +611,5 @@ resource bound, not a claim that run and suite counts are interchangeable.
 `src/experiments/hybridMetadata/` evaluates batched GraphQL canonical metadata
 with the existing REST identity, discovery, reviews and CI implementation. It is
 imported only by tests/tooling and does not participate in extension refreshes.
-The [hybrid recommendation](hybrid-metadata-recommendation.md) records fixture
-and opt-in public live measurements, field mismatches, fallback/session limits
-and its historical NO-GO decision. The [compatibility follow-up](hybrid-metadata-compatibility.md)
-adds strict per-session discovery-author verification, keeps raw reviewer differences
-visible beside consumed-field comparisons, and retains REST fallback for ambiguous
-metadata. Repeated open-PR latency regressions keep integration at NO-GO. Existing encrypted
-storage, numeric IDs, permissions, status semantics and UI are unchanged.
+See [why refreshes use REST](decisions/001-github-api-strategy.md) for the
+compatibility constraints and measured cost of falling back to REST.
