@@ -272,6 +272,11 @@ an environment requirement, document that fact rather than silently omitting it.
 
 ## Releases
 
+Record checks, package details and any outstanding manual steps in the release
+PR. Link the relevant workflow runs there. Previous validation reports remain
+available for [1.0.23](https://github.com/aabiskar1/pr-tracker/blob/5a8dc636b38d177fd564f1211e0db8a8137a7f85/docs/release-validation-1.0.23.md)
+and [1.0.24](https://github.com/aabiskar1/pr-tracker/blob/5a8dc636b38d177fd564f1211e0db8a8137a7f85/docs/release-validation-1.0.24.md).
+
 Release automation has three independent workflows. Store artifact validation
 and downloads live in `scripts/validate-release.mjs`, using Node built-ins,
 GitHub CLI and `unzip` already available on the runner. It needs no npm install

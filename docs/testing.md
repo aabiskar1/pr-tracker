@@ -316,12 +316,7 @@ instrumentation and records the 5/20/40/100/150-PR fixture matrix, batch-size st
 and failure study. Timings use explicitly synthetic local delays. Live metadata
 measurement requires BOTH `--live` and `PR_TRACKER_HYBRID_LIVE=1`, uses a credential
 in memory, and writes aggregate-only artifacts. Tests never enable live mode.
-See [methodology, results and unresolved parity](hybrid-metadata-recommendation.md).
-
-The merged #99/#100 unit baseline contained 29 historical GraphQL-comparison
-fixture failures. Those REST mocks were updated to current check pagination,
-run IDs/counts and legacy-status contexts, retaining their original assertions.
-Production API code and historical full-GraphQL semantics remain unchanged.
+See [the API decision](decisions/001-github-api-strategy.md) for the results.
 
 ### Hybrid compatibility follow-up
 
@@ -331,13 +326,13 @@ missing and conflicting discovery observations, null/bot authors, reviewer actor
 and raw-versus-consumed comparisons, canonical head/repository/state differences,
 and public-open runner privacy checks. The original diagnostic regression also
 asserts author correction while retaining reviewer and fallback differences.
-The full suite has 655 tests; automated tests never read a live credential.
+These tests use fixtures and require no credentials.
 
 The existing opt-in runner accepts `--live --open` and `--live --diagnose --open`.
 Discovery author evidence stays in memory, and results expose separate raw,
 consumed-field and canonical comparisons plus sanitized fallback categories.
-See [the follow-up report](hybrid-metadata-compatibility.md) for fixture/live
-accounting, limitations and the NO-GO production-readiness decision.
+See the [original trial methodology](https://github.com/aabiskar1/pr-tracker/blob/5a8dc636b38d177fd564f1211e0db8a8137a7f85/docs/hybrid-metadata-compatibility.md)
+for the comparison rules and limitations.
 
 The CI E2E scenarios cover Advanced open/close, keyboard focus and Space toggles,
 Escape/outside/Tab dismissal, independent main/advanced filters, encrypted state

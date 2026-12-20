@@ -49,12 +49,12 @@ session lasts up to 12 hours and ends on browser restart.
 
 - Recommended screenshot gallery: the five approved 1280 × 800 promotional
   PNGs below, in order. These are designed graphics illustrating real features.
-- Existing browser screenshots: [Chrome exports](docs/assets/stores/chrome/),
+- Existing browser screenshots: [Chrome exports](../assets/stores/chrome/),
   `01-all-prs-light.png` through `04-advanced-dark.png`, and their
-  [raw captures](docs/assets/stores/chrome/source/) remain unchanged as an
+  [raw captures](../assets/stores/chrome/source/) remain unchanged as an
   alternative gallery and rendering reference. They are actual extension captures.
-- Store icon: existing [128 px package icon](public/icons/icon-128.png).
-- Optional marquee: [1400 × 560 PNG](docs/assets/stores/chrome/marquee-1400x560.png),
+- Store icon: existing [128 px package icon](../../public/icons/icon-128.png).
+- Optional marquee: [1400 × 560 PNG](../assets/stores/chrome/marquee-1400x560.png),
   the approved supplied “PR Tracker\_ Streamline Your Workflow.png”, copied
   unchanged. The screenshot workflow leaves this static artwork untouched.
   It is for Chrome promotion, separate from either browser's screenshot gallery.
@@ -67,11 +67,11 @@ session lasts up to 12 hours and ends on browser restart.
 
 Recommended promotional order, using these exact repository files:
 
-1. [All PRs](docs/assets/stores/chrome/promotional/01-all-prs.png)
-2. [By repository](docs/assets/stores/chrome/promotional/02-by-repository.png)
-3. [Review and CI](docs/assets/stores/chrome/promotional/03-review-and-ci.png)
-4. [Search and filters](docs/assets/stores/chrome/promotional/04-search-and-filters.png)
-5. [Security and themes](docs/assets/stores/chrome/promotional/05-secure-and-themes.png)
+1. [All PRs](../assets/stores/chrome/promotional/01-all-prs.png)
+2. [By repository](../assets/stores/chrome/promotional/02-by-repository.png)
+3. [Review and CI](../assets/stores/chrome/promotional/03-review-and-ci.png)
+4. [Search and filters](../assets/stores/chrome/promotional/04-search-and-filters.png)
+5. [Security and themes](../assets/stores/chrome/promotional/05-secure-and-themes.png)
 
 Use this five-image set within Chrome's five screenshot slots; do not append
 all four browser captures. The marquee is a separate promotional placement.
@@ -93,4 +93,4 @@ before uploading. Keep the existing installation URL. This PR changes no live
 listing, package version, release configuration or privacy policy.
 
 Capture instructions, crop details and the marquee's provenance, SHA-256 and
-storage wording caveat: [docs/screenshots.md](docs/screenshots.md).
+storage wording caveat: [screenshot guide](../screenshots.md).
