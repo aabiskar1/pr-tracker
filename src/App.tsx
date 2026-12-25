@@ -144,6 +144,7 @@ function AuthenticatedDashboard({
         handleToggleNotifications,
         refreshPullRequests,
         toggleHidePR,
+        pendingHiddenIds,
         groupingPreferences,
         handleGroupingModeChange,
         handleRepositoryToggle,
@@ -183,8 +184,9 @@ function AuthenticatedDashboard({
             handleSearch={handleSearch}
             searchTerm={searchTerm}
             filteredPRs={filteredPRs}
-            hasCachedPullRequests={pullRequests.length > 0}
+            pullRequests={pullRequests}
             toggleHidePR={toggleHidePR}
+            pendingHiddenIds={pendingHiddenIds}
         />
     );
 }

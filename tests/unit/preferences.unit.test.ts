@@ -875,4 +875,34 @@ describe('usePullRequests preference persistence', () => {
             mutation: { kind: 'set-hidden', id: 1, hidden: true },
         });
     });
+
+    it('ignores a repeat toggle while saving and rolls back a rejected hide', async () => {
+        const stored = appData();
+        const save = deferred<boolean>();
+        vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+            save.promise
+        );
+        const preferences = renderPreferences({ 0: stored.pullRequests });
+
+        const first = preferences.toggleHidePR(1);
+        await preferences.toggleHidePR(1);
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+            type: 'UPDATE_APP_DATA',
+            mutation: { kind: 'set-hidden', id: 1, hidden: true },
+        });
+        const optimistic = hookHarness.setters[0].mock.calls[0][0](
+            stored.pullRequests
+        ) as PullRequest[];
+        expect(optimistic[0].hidden).toBe(true);
+
+        save.resolve(false);
+        await first;
+        const rollback = hookHarness.setters[0].mock.calls[1][0](
+            optimistic
+        ) as PullRequest[];
+        expect(rollback[0].hidden).toBe(false);
+        expect(hookHarness.setters[9]).toHaveBeenCalledWith(
+            'Could not update the pull request visibility. Please try again.'
+        );
+    });
 });

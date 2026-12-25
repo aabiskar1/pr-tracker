@@ -55,8 +55,12 @@ export function usePullRequests(password: string, authState: AuthState) {
         useState<GroupingPreferences>(normalizeGroupingPreferences(undefined));
     const [hasLoaded, setHasLoaded] = useState(false);
     const [isStartupRefreshing, setIsStartupRefreshing] = useState(true);
+    const [pendingHiddenIds, setPendingHiddenIds] = useState<
+        ReadonlySet<number>
+    >(() => new Set());
     const startupRefreshRef = useRef<Promise<void> | null>(null);
     const hasCachedPullRequestsRef = useRef(false);
+    const pendingHiddenChanges = useRef(new Map<number, boolean>());
     const groupingRef = useRef(groupingPreferences);
     // Saved state plus ordered explicit operations drives the optimistic view.
     // Search expansion never enters this queue or changes encrypted preferences.
@@ -103,7 +107,6 @@ export function usePullRequests(password: string, authState: AuthState) {
                     groupingRef.current = grouping;
                     setGroupingPreferences(grouping);
                 }
-                setLastSuccessfulRefreshAt(appData?.lastSuccessfulRefreshAt);
                 if (appData && appData.pullRequests) {
                     console.log('Loaded pull requests from encrypted storage');
 
@@ -120,7 +123,9 @@ export function usePullRequests(password: string, authState: AuthState) {
                         appData.pullRequests as PullRequest[]
                     ).map((pr) => ({
                         ...pr,
-                        hidden: hiddenSet.has(pr.id),
+                        hidden:
+                            pendingHiddenChanges.current.get(pr.id) ??
+                            hiddenSet.has(pr.id),
                     }));
 
                     setPullRequests(mergedPRs);
@@ -160,6 +165,7 @@ export function usePullRequests(password: string, authState: AuthState) {
                         }
                     }
                 }
+                setLastSuccessfulRefreshAt(appData?.lastSuccessfulRefreshAt);
             }
         } catch (error) {
             console.error('Error loading pull requests:', error);
@@ -219,10 +225,11 @@ export function usePullRequests(password: string, authState: AuthState) {
     }, [loadPullRequests]);
 
     useEffect(() => {
+        const reloadState = reloadStateRef.current;
         requestPullRequestReloadRef.current = requestPullRequestReload;
         return () => {
             requestPullRequestReloadRef.current = null;
-            reloadStateRef.current.trailingRequested = false;
+            reloadState.trailingRequested = false;
         };
     }, [requestPullRequestReload]);
 
@@ -623,27 +630,42 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const toggleHidePR = async (id: number) => {
-        // Optimistic update locally
-        const updatedPRs = pullRequests.map((pr) =>
-            pr.id === id ? { ...pr, hidden: !pr.hidden } : pr
-        );
-        setPullRequests(updatedPRs);
+        const pr = pullRequests.find((item) => item.id === id);
+        const pending = pendingHiddenChanges.current;
+        if (
+            !pr ||
+            pending.has(id) ||
+            !password ||
+            authState !== 'authenticated'
+        )
+            return;
 
-        if (password && authState === 'authenticated') {
-            try {
-                const hidden =
-                    updatedPRs.find((pr) => pr.id === id)?.hidden === true;
-                await persistAppDataMutation({
-                    kind: 'set-hidden',
-                    id,
-                    hidden,
-                });
-            } catch (error) {
-                console.error(
-                    'Failed to update hidden status in storage:',
-                    error
-                );
-            }
+        const hidden = !pr.hidden;
+        const update = (value: boolean) =>
+            setPullRequests((items) =>
+                items.map((item) =>
+                    item.id === id ? { ...item, hidden: value } : item
+                )
+            );
+        pending.set(id, hidden);
+        setPendingHiddenIds(new Set(pending.keys()));
+        update(hidden);
+        try {
+            await persistAppDataMutation({ kind: 'set-hidden', id, hidden });
+            // A reload which began before persistence may still contain the old value.
+            await reloadStateRef.current.inFlight;
+        } catch (error) {
+            pending.delete(id);
+            update(!hidden);
+            setGlobalError(
+                'Could not update the pull request visibility. Please try again.'
+            );
+            console.error('Failed to update hidden status in storage:', error);
+            // Reconcile with the authoritative hidden IDs if a write only partially completed.
+            void requestPullRequestReload();
+        } finally {
+            pending.delete(id);
+            setPendingHiddenIds(new Set(pending.keys()));
         }
     };
 
@@ -685,5 +707,6 @@ export function usePullRequests(password: string, authState: AuthState) {
         handleToggleNotifications,
         refreshPullRequests,
         toggleHidePR,
+        pendingHiddenIds,
     };
 }

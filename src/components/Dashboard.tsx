@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import browser from 'webextension-polyfill';
 import { FaSync, FaSignOutAlt, FaSearch, FaCoffee } from 'react-icons/fa';
 import { FilterBar, type FilterState, type SortOption } from './FilterBar';
@@ -16,6 +16,7 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { LastChecked } from './LastChecked';
 import { PullRequestSkeletons } from './PullRequestSkeletons';
+import { usePullRequestMotion } from '../hooks/usePullRequestMotion';
 
 interface DashboardProps {
     globalError: string;
@@ -43,8 +44,9 @@ interface DashboardProps {
     searchTerm: string;
     handleSearch: (e: React.ChangeEvent<HTMLInputElement>) => void;
     filteredPRs: PullRequest[];
-    hasCachedPullRequests?: boolean;
+    pullRequests?: PullRequest[];
     toggleHidePR: (id: number) => void;
+    pendingHiddenIds?: ReadonlySet<number>;
     groupingPreferences: GroupingPreferences;
     handleGroupingModeChange: (mode: GroupingPreferences['mode']) => void;
     handleRepositoryToggle: (key: string) => void;
@@ -77,21 +79,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
     searchTerm,
     handleSearch,
     filteredPRs,
-    hasCachedPullRequests = filteredPRs.length > 0,
+    pullRequests,
     toggleHidePR,
+    pendingHiddenIds,
     groupingPreferences,
     handleGroupingModeChange,
     handleRepositoryToggle,
     handleRepositoriesCollapsed,
 }) => {
-    const results = useRef<HTMLDivElement>(null);
     const hasResults = !isInitialLoading && filteredPRs.length > 0;
     const showSkeletons =
-        isInitialLoading || (isLoading && !hasCachedPullRequests);
-    useLayoutEffect(() => {
-        // The results container persists through filtering, polling and view changes.
-        if (hasResults) results.current?.classList.add('pr-results-reveal');
-    }, [hasResults]);
+        isInitialLoading ||
+        (isLoading && (pullRequests ?? filteredPRs).length === 0);
+    const { results, displayed, exitingIds, toggleCard } = usePullRequestMotion(
+        {
+            pullRequests,
+            visible: filteredPRs,
+            refreshedAt: lastSuccessfulRefreshAt,
+            query: customQuery,
+            view: JSON.stringify([
+                searchTerm,
+                sortOption,
+                filterState,
+                groupingPreferences.mode,
+            ]),
+            initialLoading: isInitialLoading,
+            showHidden: filterState.showHidden,
+            toggleHide: toggleHidePR,
+        }
+    );
 
     const groups = useMemo(
         () =>
@@ -99,6 +115,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 ? groupPullRequests(filteredPRs)
                 : [],
         [filteredPRs, groupingPreferences.mode]
+    );
+    const displayedGroups = useMemo(
+        () =>
+            groupingPreferences.mode === 'repository' && exitingIds.size > 0
+                ? groupPullRequests(displayed)
+                : groups,
+        [displayed, exitingIds, groupingPreferences.mode, groups]
+    );
+    const groupCounts = useMemo(
+        () =>
+            new Map(
+                groups.map((group) => [group.key, group.pullRequests.length])
+            ),
+        [groups]
     );
     const [unavailableCollapsed, setUnavailableCollapsed] = useState<string[]>(
         []
@@ -304,7 +334,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 )}
                 {showSkeletons ? (
                     <PullRequestSkeletons rows={isInitialLoading ? 3 : 2} />
-                ) : filteredPRs.length === 0 ? (
+                ) : displayed.length === 0 ? (
                     <div className="text-center py-8">
                         <p className="text-muted-foreground">
                             No pull requests found
@@ -312,16 +342,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
                 ) : groupingPreferences.mode === 'repository' ? (
                     <RepositoryGroupedList
-                        groups={groups}
+                        groups={displayedGroups}
+                        visibleCounts={groupCounts}
+                        exitingIds={exitingIds}
+                        pendingHiddenIds={pendingHiddenIds}
                         collapsedRepositories={collapsedRepositories}
                         searchActive={searchTerm.length > 0}
                         onToggle={toggleRepository}
-                        onToggleHide={toggleHidePR}
+                        onToggleHide={toggleCard}
                     />
                 ) : (
                     <PullRequestList
-                        pullRequests={filteredPRs}
-                        onToggleHide={toggleHidePR}
+                        pullRequests={displayed}
+                        exitingIds={exitingIds}
+                        pendingHiddenIds={pendingHiddenIds}
+                        onToggleHide={toggleCard}
                     />
                 )}
             </div>

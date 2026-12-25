@@ -90,14 +90,15 @@ a:hover {
 }
 
 .screen-prlist .pr-card-accent {
-    background: var(--popup-surface);
+    --pr-card-fill: var(--popup-surface);
+    background: var(--pr-card-fill);
     color: var(--popup-foreground);
     border-color: var(--popup-border);
     border-radius: 4px;
 }
 
 .screen-prlist .pr-card-accent.bg-muted {
-    background: var(--popup-draft-surface);
+    --pr-card-fill: var(--popup-draft-surface);
 }
 
 .screen-prlist .pr-card-title {

@@ -18,6 +18,8 @@ import { Button } from './ui/button';
 
 type PullRequestListProps = {
     pullRequests: PullRequest[];
+    exitingIds?: ReadonlySet<number>;
+    pendingHiddenIds?: ReadonlySet<number>;
     onToggleHide: (id: number) => void;
 };
 
@@ -35,12 +37,16 @@ const formatTimeAgo = (date: string) => {
 
 export const PullRequestList: FC<PullRequestListProps> = ({
     pullRequests,
+    exitingIds,
+    pendingHiddenIds,
     onToggleHide,
 }) => {
     return (
         <div className="container mx-auto">
             <ul className="space-y-3">
                 {pullRequests.map((pr) => {
+                    const exiting = exitingIds?.has(pr.id);
+                    const savingVisibility = pendingHiddenIds?.has(pr.id);
                     const identity = repositoryIdentity(pr);
                     const fullName = identity.persistable
                         ? identity.name
@@ -48,9 +54,12 @@ export const PullRequestList: FC<PullRequestListProps> = ({
                     return (
                         <li
                             key={pr.id}
-                            className={`pr-card-accent overflow-hidden rounded-lg border border-border text-card-foreground transition-shadow hover:shadow-md ${
+                            data-pr-id={pr.id}
+                            data-hidden-pr={pr.hidden || undefined}
+                            inert={exiting}
+                            className={`pr-card-accent overflow-hidden rounded-lg border border-border text-card-foreground hover:shadow-md ${
                                 pr.draft ? 'bg-muted' : 'bg-card'
-                            }`}
+                            }${exiting ? ' pr-card-exiting' : ''}`}
                         >
                             <a
                                 href={pr.html_url}
@@ -75,9 +84,18 @@ export const PullRequestList: FC<PullRequestListProps> = ({
                                                 onClick={(e) => {
                                                     e.preventDefault();
                                                     e.stopPropagation();
+                                                    if (
+                                                        exiting ||
+                                                        savingVisibility
+                                                    )
+                                                        return;
                                                     onToggleHide(pr.id);
                                                 }}
                                                 className="size-6 text-muted-foreground"
+                                                aria-disabled={
+                                                    savingVisibility ||
+                                                    undefined
+                                                }
                                                 title={
                                                     pr.hidden
                                                         ? 'Unhide PR'
