@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import '../../src/styles/tokens.css';
 @import '../../src/theme.css';
+@import '../../src/styles/motion.css';
 
 :root {
     font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;

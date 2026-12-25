@@ -36,6 +36,7 @@ function App() {
         lastSuccessfulRefreshAt,
         searchTerm,
         isLoading: isPRLoading,
+        isInitialLoading,
         filterState,
         sortOption,
         customQuery,
@@ -60,20 +61,17 @@ function App() {
         handleRepositoriesCollapsed,
     } = usePullRequests(password, authState);
 
-    const isLoading =
-        isAuthLoading || (authState === 'authenticated' && isPRLoading);
-
     // Update a data attribute on <html> so CSS can size the popup per-screen (helps Firefox)
     useEffect(() => {
-        const screen = isLoading
+        const screen = isAuthLoading
             ? 'loading'
             : authState === 'authenticated'
               ? 'prlist'
               : 'auth';
         document.documentElement.setAttribute('data-screen', screen);
-    }, [isLoading, authState]);
+    }, [isAuthLoading, authState]);
 
-    if (isLoading) {
+    if (isAuthLoading) {
         return (
             <div className="flex items-center justify-center min-h-[400px] p-4">
                 <div className="flex flex-col items-center space-y-4">
@@ -144,7 +142,8 @@ function App() {
             handleThemeChange={handleThemeChange}
             notificationsEnabled={notificationsEnabled}
             handleToggleNotifications={handleToggleNotifications}
-            isLoading={isPRLoading}
+            isInitialLoading={isInitialLoading}
+            isLoading={isPRLoading && !isInitialLoading}
             refreshPullRequests={refreshPullRequests}
             lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
             handleSignOut={handleSignOut}

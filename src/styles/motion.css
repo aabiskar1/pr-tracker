@@ -1,0 +1,201 @@
+/* A single sweep, in viewport coordinates, shared by every skeleton shape. */
+@property --pr-shimmer-position {
+    syntax: '<percentage>';
+    inherits: true;
+    initial-value: 100%;
+}
+
+.pr-loading {
+    animation: pr-shimmer var(--motion-shimmer) var(--motion-ease-in-out)
+        infinite;
+}
+
+.pr-loading-shape {
+    background-color: color-mix(
+        in srgb,
+        var(--popup-surface),
+        var(--popup-foreground) 9%
+    );
+    background-image: linear-gradient(
+        105deg,
+        transparent 36%,
+        color-mix(in srgb, transparent, var(--popup-foreground) 6%) 50%,
+        transparent 64%
+    );
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+    background-size: 240% 100%;
+    background-position: var(--pr-shimmer-position) 0;
+}
+
+@keyframes pr-shimmer {
+    from {
+        --pr-shimmer-position: 100%;
+    }
+    to {
+        --pr-shimmer-position: 0%;
+    }
+}
+
+.pr-results-reveal {
+    animation: pr-results-in var(--motion-standard) var(--motion-ease-out);
+}
+
+@keyframes pr-results-in {
+    from {
+        opacity: 0.68;
+        transform: translateY(3px);
+    }
+}
+
+.reviewer-avatar {
+    position: relative;
+    transition: transform var(--motion-fast) var(--motion-ease-out);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .reviewer-avatar:hover {
+        z-index: 1;
+        transform: translateY(-3px) scale(1.1);
+    }
+}
+
+.screen-prlist .popup-filter-check {
+    top: 0;
+    background-color: var(--popup-surface);
+    border-color: var(--popup-border);
+    color: var(--popup-primary-foreground);
+    transition:
+        background-color var(--motion-fast) var(--motion-ease-out),
+        border-color var(--motion-fast) var(--motion-ease-out);
+}
+
+.screen-prlist :is(:checked, :indeterminate) + .popup-filter-check {
+    background-color: var(--popup-primary);
+    border-color: var(--popup-primary);
+}
+
+input:focus-visible + .popup-filter-check {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+.checkbox-tick {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    opacity: 0;
+}
+
+:checked:not(:indeterminate) + .popup-filter-check .checkbox-tick {
+    stroke-dashoffset: 0;
+    opacity: 1;
+    transition: stroke-dashoffset var(--motion-fast) var(--motion-ease-out);
+}
+
+.checkbox-mixed {
+    opacity: 0;
+}
+
+:indeterminate + .popup-filter-check .checkbox-mixed {
+    opacity: 1;
+}
+
+@media (forced-colors: active) {
+    .screen-prlist .popup-filter-check {
+        forced-color-adjust: none;
+        background: Canvas;
+        border-color: ButtonText;
+        color: HighlightText;
+    }
+
+    .screen-prlist :is(:checked, :indeterminate) + .popup-filter-check {
+        background: Highlight;
+        border-color: Highlight;
+    }
+
+    input:focus-visible + .popup-filter-check {
+        outline-color: Highlight;
+    }
+}
+
+.motion-menu {
+    display: none;
+    opacity: 0;
+    transform: translateY(var(--menu-offset, -3px)) scale(0.985);
+    transition:
+        opacity var(--motion-dismiss) var(--motion-ease-in),
+        transform var(--motion-dismiss) var(--motion-ease-in),
+        display var(--motion-dismiss) allow-discrete;
+}
+
+.motion-menu[data-open='true'] {
+    display: flex;
+    opacity: 1;
+    transform: none;
+    transition:
+        opacity var(--motion-standard) var(--motion-ease-out),
+        transform var(--motion-standard) var(--motion-ease-out);
+}
+
+@starting-style {
+    .motion-menu[data-open='true'] {
+        opacity: 0.4;
+        transform: translateY(var(--menu-offset, -3px)) scale(0.985);
+    }
+}
+
+.menu-chevron,
+.repository-chevron {
+    transition: transform var(--motion-expand) var(--motion-ease-out);
+}
+
+[aria-expanded='true'] > .menu-chevron {
+    transform: rotate(180deg);
+}
+
+[aria-expanded='true'] > .repository-chevron {
+    transform: rotate(90deg);
+}
+
+.theme-toggle-switch .toggle-track,
+.pr-card-link [data-ci-status],
+.pr-card-link [data-review-status],
+.filter-bar-container [data-slot='badge'][data-selected] {
+    transition:
+        background-color var(--motion-standard) var(--motion-ease-out),
+        color var(--motion-standard) var(--motion-ease-out),
+        box-shadow var(--motion-standard) var(--motion-ease-out);
+}
+
+.screen-prlist .filter-bar-container [data-slot='badge'][data-selected] {
+    /* An inset border keeps selected and deselected chips the same size. */
+    border: 0;
+    line-height: 16px;
+    font-weight: 400;
+}
+
+.filter-bar-container [data-slot='badge'][data-selected='false'] {
+    box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.theme-toggle-switch .toggle-thumb {
+    transition: translate var(--motion-standard) var(--motion-ease-out);
+}
+
+.refresh-in-progress {
+    animation: spin 1150ms linear infinite;
+}
+
+/* The popup also uses Tailwind animations and transitions outside this module. */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+
+    .pr-loading-shape {
+        background-image: none;
+    }
+}

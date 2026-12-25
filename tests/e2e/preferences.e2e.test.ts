@@ -186,11 +186,11 @@ describe('preference persistence journeys', () => {
                             coffeeCheckedGap:
                                 coffeeCheckedGap > 8 && coffeeCheckedGap <= 12,
                             themeControls: header.querySelectorAll(
-                                '[aria-label="Theme selector"]'
+                                '[aria-label="Theme selector"]:not([inert] *)'
                             ).length,
-                            switches:
-                                header.querySelectorAll('[role="switch"]')
-                                    .length,
+                            switches: header.querySelectorAll(
+                                '[role="switch"]:not([inert] *)'
+                            ).length,
                         };
                     });
                     expect(layout).toEqual({
@@ -324,7 +324,6 @@ describe('preference persistence journeys', () => {
                 async () => (await readAppData(page)).preferences?.customQuery
             )
             .toBe('is:open is:pr org:acme');
-        await page.waitForSelector('[data-screen="loading"]');
         await waitForDashboard(page);
         await page.click('[aria-label="Settings"]');
         await page.select('[aria-label="Theme selector"]', 'dark');
@@ -478,7 +477,6 @@ describe('preference persistence journeys', () => {
         github.setScenario({ pullRequests: missedPullRequests });
         await resetManualRefreshThrottle();
         await page.click('[aria-label="Refresh Pull Requests"]');
-        await page.waitForSelector('[data-screen="loading"]');
         await waitForDashboard(page);
 
         await expect

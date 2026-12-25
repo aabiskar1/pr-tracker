@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
-import { FaChevronDown, FaChevronRight } from 'react-icons/fa';
+import { FaChevronRight } from 'react-icons/fa';
 import type { RepositoryGroup } from '../utils/prGrouping';
 import { Button } from './ui/button';
 import { PullRequestList } from './PullRequestList';
@@ -67,7 +67,6 @@ export function RepositoryGroupedList({
                 const expanded =
                     searchActive || !collapsedRepositories.has(group.key);
                 const panelId = `${prefix}-${encodeURIComponent(group.key)}`;
-                const Chevron = expanded ? FaChevronDown : FaChevronRight;
                 return (
                     <div key={group.key} data-repository-group={group.key}>
                         <h2 className="mb-2">
@@ -94,7 +93,11 @@ export function RepositoryGroupedList({
                                     if (!searchActive) onToggle(group.key);
                                 }}
                             >
-                                <Chevron size={12} aria-hidden="true" />
+                                <FaChevronRight
+                                    className="repository-chevron"
+                                    size={12}
+                                    aria-hidden="true"
+                                />
                                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                                     {group.name}
                                 </span>

@@ -1,5 +1,4 @@
 import {
-    FaCheck,
     FaSort,
     FaFilter,
     FaClock,
@@ -9,6 +8,7 @@ import {
 import { Badge } from './ui/badge';
 import { AdvancedCIFilters } from './AdvancedCIFilters';
 import { Button } from './ui/button';
+import { Checkbox } from './ui/checkbox';
 import { Input } from './ui/input';
 import type { CIStatus, FilterState } from '../types';
 export type { FilterState } from '../types';
@@ -82,15 +82,7 @@ export function FilterBar({
                         className="flex items-center gap-2 cursor-pointer"
                         title="Show or hide draft pull requests"
                     >
-                        <div
-                            data-selected={filters.showDrafts}
-                            className={`popup-filter-check flex h-4 w-4 items-center justify-center rounded border ${filters.showDrafts ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'}`}
-                        >
-                            {filters.showDrafts && <FaCheck size={10} />}
-                        </div>
-                        <input
-                            type="checkbox"
-                            className="sr-only"
+                        <Checkbox
                             checked={filters.showDrafts}
                             onChange={() =>
                                 handleFilterChange(
@@ -108,15 +100,7 @@ export function FilterBar({
                         className="flex items-center gap-2 cursor-pointer"
                         title="Show or hide ready pull requests"
                     >
-                        <div
-                            data-selected={filters.showReady}
-                            className={`popup-filter-check flex h-4 w-4 items-center justify-center rounded border ${filters.showReady ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'}`}
-                        >
-                            {filters.showReady && <FaCheck size={10} />}
-                        </div>
-                        <input
-                            type="checkbox"
-                            className="sr-only"
+                        <Checkbox
                             checked={filters.showReady}
                             onChange={() =>
                                 handleFilterChange(
@@ -135,15 +119,7 @@ export function FilterBar({
                         className="flex items-center gap-2 cursor-pointer"
                         title="Show or hide hidden pull requests"
                     >
-                        <div
-                            data-selected={filters.showHidden}
-                            className={`popup-filter-check flex h-4 w-4 items-center justify-center rounded border ${filters.showHidden ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'}`}
-                        >
-                            {filters.showHidden && <FaCheck size={10} />}
-                        </div>
-                        <input
-                            type="checkbox"
-                            className="sr-only"
+                        <Checkbox
                             checked={filters.showHidden}
                             onChange={() =>
                                 handleFilterChange(
@@ -161,15 +137,7 @@ export function FilterBar({
                         className="flex items-center gap-2 cursor-pointer"
                         title="Include pull requests you've previously reviewed that are still open (not merged or closed)"
                     >
-                        <div
-                            data-selected={filters.showReviewed}
-                            className={`popup-filter-check flex h-4 w-4 items-center justify-center rounded border ${filters.showReviewed ? 'border-primary bg-primary text-primary-foreground' : 'border-input bg-background'}`}
-                        >
-                            {filters.showReviewed && <FaCheck size={10} />}
-                        </div>
-                        <input
-                            type="checkbox"
-                            className="sr-only"
+                        <Checkbox
                             checked={filters.showReviewed}
                             onChange={() =>
                                 handleFilterChange(

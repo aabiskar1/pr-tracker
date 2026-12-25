@@ -16,7 +16,9 @@ export function AdvancedCIFilters({
     const trigger = useRef<HTMLButtonElement>(null);
     const panel = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
-    const [position, setPosition] = useState<CSSProperties>({});
+    const [position, setPosition] = useState<
+        CSSProperties & { '--menu-offset'?: string }
+    >({});
     const restricted =
         !selected.includes('no-ci') || !selected.includes('unknown');
 
@@ -27,12 +29,16 @@ export function AdvancedCIFilters({
         const below = window.innerHeight - rect.bottom - 12;
         const above = rect.top - 12;
         const flip = below < 96 && above > below;
+        const left = Math.max(
+            8,
+            Math.min(rect.right - width, window.innerWidth - width - 8)
+        );
+        const origin = Math.max(0, Math.min(width, rect.right - left));
         setPosition({
             width,
-            left: Math.max(
-                8,
-                Math.min(rect.right - width, window.innerWidth - width - 8)
-            ),
+            left,
+            transformOrigin: `${origin}px ${flip ? 'bottom' : 'top'}`,
+            '--menu-offset': flip ? '3px' : '-3px',
             top: flip ? 'auto' : rect.bottom + 4,
             bottom: flip ? window.innerHeight - rect.top + 4 : 'auto',
             maxHeight: Math.max(0, flip ? above : below),
@@ -141,7 +147,11 @@ export function AdvancedCIFilters({
                         aria-hidden="true"
                     />
                 )}
-                <FaChevronDown size={9} aria-hidden="true" />
+                <FaChevronDown
+                    className="menu-chevron"
+                    size={9}
+                    aria-hidden="true"
+                />
             </Button>
             <span id={`${id}-summary`} className="sr-only">
                 {selected.length === 0
@@ -150,32 +160,32 @@ export function AdvancedCIFilters({
                       ? 'Some advanced CI states are excluded'
                       : 'Both advanced CI states are included'}
             </span>
-            {open && (
-                <Card
-                    ref={panel}
-                    id={id}
-                    role="dialog"
-                    aria-label="Advanced CI filters"
-                    className="ci-advanced-dropdown fixed z-50 gap-0 overflow-auto p-1.5 text-[0.8125rem] shadow-lg"
-                    style={position}
-                >
-                    {(['no-ci', 'unknown'] as const).map((status) => (
-                        <label
-                            key={status}
-                            className="flex min-h-[30px] cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 hover:bg-secondary focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-ring"
-                        >
-                            <input
-                                type="checkbox"
-                                className="accent-primary"
-                                data-ci-status={status}
-                                checked={selected.includes(status)}
-                                onChange={() => onToggle(status)}
-                            />
-                            {status === 'no-ci' ? 'No CI' : 'Unknown'}
-                        </label>
-                    ))}
-                </Card>
-            )}
+            <Card
+                ref={panel}
+                id={id}
+                role={open ? 'dialog' : undefined}
+                inert={!open}
+                data-open={open}
+                aria-label={open ? 'Advanced CI filters' : undefined}
+                className="motion-menu ci-advanced-dropdown fixed z-50 gap-0 overflow-auto p-1.5 text-[0.8125rem] shadow-lg"
+                style={position}
+            >
+                {(['no-ci', 'unknown'] as const).map((status) => (
+                    <label
+                        key={status}
+                        className="flex min-h-[30px] cursor-pointer items-center gap-2 rounded-sm px-1.5 py-1 hover:bg-secondary focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-ring"
+                    >
+                        <input
+                            type="checkbox"
+                            className="accent-primary"
+                            data-ci-status={status}
+                            checked={selected.includes(status)}
+                            onChange={() => onToggle(status)}
+                        />
+                        {status === 'no-ci' ? 'No CI' : 'Unknown'}
+                    </label>
+                ))}
+            </Card>
         </div>
     );
 }

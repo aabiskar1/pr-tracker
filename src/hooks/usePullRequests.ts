@@ -53,6 +53,7 @@ export function usePullRequests(password: string, authState: AuthState) {
     >(undefined);
     const [groupingPreferences, setGroupingPreferences] =
         useState<GroupingPreferences>(normalizeGroupingPreferences(undefined));
+    const [hasLoaded, setHasLoaded] = useState(false);
     const groupingRef = useRef(groupingPreferences);
     // Saved state plus ordered explicit operations drives the optimistic view.
     // Search expansion never enters this queue or changes encrypted preferences.
@@ -279,17 +280,23 @@ export function usePullRequests(password: string, authState: AuthState) {
 
     // Initial load
     useEffect(() => {
+        let current = true;
         if (authState === 'authenticated') {
             void (async () => {
                 try {
                     await requestPullRequestReload();
                 } finally {
+                    if (current) setHasLoaded(true);
                     setIsLoading(false);
                 }
             })();
         } else {
+            setHasLoaded(false);
             setIsLoading(false);
         }
+        return () => {
+            current = false;
+        };
     }, [authState, requestPullRequestReload]);
 
     // Request fresh data when popup opens
@@ -628,6 +635,7 @@ export function usePullRequests(password: string, authState: AuthState) {
         filteredPRs,
         searchTerm,
         isLoading,
+        isInitialLoading: !hasLoaded,
         filterState,
         sortOption,
         customQuery,

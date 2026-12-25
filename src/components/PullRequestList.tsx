@@ -241,7 +241,7 @@ export const PullRequestList: FC<PullRequestListProps> = ({
                                                                 reviewer.avatar_url
                                                             }
                                                             alt={reviewer.login}
-                                                            className="h-6 w-6 rounded-full border border-card"
+                                                            className="reviewer-avatar h-6 w-6 rounded-full border border-card"
                                                             title={
                                                                 reviewer.login
                                                             }

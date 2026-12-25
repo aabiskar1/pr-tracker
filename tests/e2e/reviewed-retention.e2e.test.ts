@@ -61,7 +61,6 @@ const count = (page: Page, expected: number) =>
 const refresh = async (page: Page) => {
     await resetManualRefreshThrottle();
     await page.click('[aria-label="Refresh Pull Requests"]');
-    await page.waitForSelector('[data-screen="loading"]');
     await waitForDashboard(page);
 };
 

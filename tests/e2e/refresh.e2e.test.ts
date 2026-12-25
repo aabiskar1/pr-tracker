@@ -37,8 +37,19 @@ describe('manual refresh journey', () => {
         await waitForText(page, 'li', POPULATED_PRS[0].title);
         github.setScenario({ pullRequests: REFRESHED_PRS });
         github.resetRequests();
-        await page.click('[aria-label="Refresh Pull Requests"]');
-        await page.waitForSelector('[data-screen="loading"]');
+        const pause = github.pauseNextUserRequest();
+        try {
+            await page.click('[aria-label="Refresh Pull Requests"]');
+            await pause.reached;
+            await page.waitForSelector(
+                '[aria-label="Refresh Pull Requests"][aria-busy="true"]'
+            );
+            expect(await page.$('.pr-loading')).toBeNull();
+            await waitForText(page, 'li', POPULATED_PRS[0].title);
+            expect(await page.$('.refresh-in-progress')).not.toBeNull();
+        } finally {
+            pause.release();
+        }
         await waitForText(page, 'li', 'Deterministic refresh result');
         await waitForDashboard(page);
 
