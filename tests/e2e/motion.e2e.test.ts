@@ -119,15 +119,30 @@ it.each(['light', 'dark'] as const)(
             ).toBe(skeletonTop);
 
             await page.hover('.reviewer-avatar');
-            await page.waitForFunction(() => {
-                const avatars = document.querySelectorAll('.reviewer-avatar');
-                return (
-                    avatars[0]?.matches(':hover') &&
-                    getComputedStyle(avatars[0]).transform ===
-                        'matrix(1.1, 0, 0, 1.1, 0, -3)' &&
-                    getComputedStyle(avatars[1]).transform === 'none'
-                );
-            });
+            await expect
+                .poll(
+                    () =>
+                        page!.$$eval(
+                            '.reviewer-avatar',
+                            ([avatar, neighbour]) => ({
+                                hovered: avatar.matches(':hover'),
+                                transform: getComputedStyle(avatar).transform,
+                                zIndex: getComputedStyle(avatar).zIndex,
+                                neighbourTransform:
+                                    getComputedStyle(neighbour).transform,
+                            })
+                        ),
+                    {
+                        timeout: 5000,
+                        message: 'Only the hovered reviewer avatar should lift',
+                    }
+                )
+                .toEqual({
+                    hovered: true,
+                    transform: 'matrix(1.1, 0, 0, 1.1, 0, -3)',
+                    zIndex: '1',
+                    neighbourTransform: 'none',
+                });
             await capture(page, `${theme}-reviewer-hover`);
 
             const hidden = '[aria-label="Show Hidden"]';

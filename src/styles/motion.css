@@ -117,7 +117,8 @@
     transition: transform var(--motion-fast) var(--motion-ease-out);
 }
 
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+/* A virtual mouse can set :hover even when no primary pointer is reported. */
+@media (prefers-reduced-motion: no-preference) and ((hover: hover) or (pointer: none)) {
     .reviewer-avatar:hover {
         z-index: 1;
         transform: translateY(-3px) scale(1.1);
