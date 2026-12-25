@@ -1,6 +1,6 @@
 import { Skeleton } from './ui/skeleton';
 
-export function PullRequestSkeletons() {
+export function PullRequestSkeletons({ rows = 3 }: { rows?: number }) {
     return (
         <div role="status">
             <span className="sr-only">Loading pull requests…</span>
@@ -8,7 +8,7 @@ export function PullRequestSkeletons() {
                 aria-hidden="true"
                 className="pr-loading container mx-auto space-y-3"
             >
-                {[0, 1, 2].map((row) => (
+                {Array.from({ length: rows }, (_, row) => (
                     <div
                         key={row}
                         className="pr-card-accent rounded-lg border border-border p-4"

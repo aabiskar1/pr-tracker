@@ -32,6 +32,7 @@ function App() {
     const { theme, handleThemeChange } = useTheme();
 
     const {
+        pullRequests,
         filteredPRs,
         lastSuccessfulRefreshAt,
         searchTerm,
@@ -161,6 +162,7 @@ function App() {
             handleSearch={handleSearch}
             searchTerm={searchTerm}
             filteredPRs={filteredPRs}
+            hasCachedPullRequests={pullRequests.length > 0}
             toggleHidePR={toggleHidePR}
         />
     );

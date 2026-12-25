@@ -12,6 +12,11 @@ import {
 } from './harness.js';
 import { appData, POPULATED_PRS, REFRESHED_PRS } from './fixtures.js';
 
+const refreshButton = '[aria-label="Refresh Pull Requests"]';
+const searchInput = '[aria-label="Search Pull Requests"]';
+const refreshSweep = '.pr-refresh-sweep';
+const emptyMessage = 'No pull requests found';
+
 describe('manual refresh journey', () => {
     let github: GitHubMock;
     const pages: Page[] = [];
@@ -35,23 +40,66 @@ describe('manual refresh journey', () => {
         });
         pages.push(page);
         await waitForText(page, 'li', POPULATED_PRS[0].title);
+        await page.emulateMediaFeatures([
+            { name: 'prefers-reduced-motion', value: 'no-preference' },
+        ]);
         github.setScenario({ pullRequests: REFRESHED_PRS });
         github.resetRequests();
         const pause = github.pauseNextUserRequest();
         try {
-            await page.click('[aria-label="Refresh Pull Requests"]');
+            await page.click(refreshButton);
             await pause.reached;
-            await page.waitForSelector(
-                '[aria-label="Refresh Pull Requests"][aria-busy="true"]'
-            );
+            await page.waitForSelector(`${refreshButton}[aria-busy="true"]`);
             expect(await page.$('.pr-loading')).toBeNull();
             await waitForText(page, 'li', POPULATED_PRS[0].title);
             expect(await page.$('.refresh-in-progress')).not.toBeNull();
+            expect(
+                await page.$$eval(refreshSweep, (sweeps) =>
+                    sweeps.map((sweep) => ({
+                        animation: getComputedStyle(sweep, '::before')
+                            .animationName,
+                        pointerEvents: getComputedStyle(sweep).pointerEvents,
+                    }))
+                )
+            ).toEqual([
+                { animation: 'pr-refresh-shimmer', pointerEvents: 'none' },
+            ]);
+
+            // A search can still be used during refresh. Its empty result is
+            // distinct from an empty collection and should never show skeletons.
+            await page.type(searchInput, 'no matching pull requests');
+            await waitForText(page, 'p', emptyMessage);
+            expect(await page.$('.pr-loading')).toBeNull();
+            expect(await page.$(refreshSweep)).toBeNull();
+
+            await page.$eval(searchInput, (input) =>
+                (input as HTMLInputElement).select()
+            );
+            await page.keyboard.press('Backspace');
+            await waitForText(page, 'li', POPULATED_PRS[0].title);
+            await page.waitForSelector(refreshSweep);
+            await page.emulateMediaFeatures([
+                { name: 'prefers-reduced-motion', value: 'reduce' },
+            ]);
+            expect(
+                await page.$eval(
+                    refreshSweep,
+                    (sweep) => getComputedStyle(sweep, '::before').animationName
+                )
+            ).toBe('none');
+            expect(
+                await page.$eval(
+                    '.refresh-in-progress',
+                    (icon) => getComputedStyle(icon).animationName
+                )
+            ).toBe('none');
         } finally {
             pause.release();
         }
         await waitForText(page, 'li', 'Deterministic refresh result');
         await waitForDashboard(page);
+        expect(await page.$(refreshSweep)).toBeNull();
+        expect(await page.$('.refresh-in-progress')).toBeNull();
 
         expect(github.requests).toContain('https://api.github.com/user');
         expect(
@@ -68,6 +116,70 @@ describe('manual refresh journey', () => {
             'Deterministic refresh result',
         ]);
     });
+
+    it.each([200, 503])(
+        'uses skeletons during an empty-cache refresh and settles after HTTP %i',
+        async (searchStatus) => {
+            const page = await openSeededPopup(github, { data: appData([]) });
+            pages.push(page);
+            await waitForText(page, 'p', emptyMessage);
+            await page.emulateMediaFeatures([
+                { name: 'prefers-reduced-motion', value: 'no-preference' },
+            ]);
+            github.setScenario({ pullRequests: [], searchStatus });
+
+            const pause = github.pauseNextUserRequest();
+            try {
+                await page.click(refreshButton);
+                await pause.reached;
+                await page.waitForSelector(
+                    `${refreshButton}[aria-busy="true"]`
+                );
+                await waitForText(
+                    page,
+                    '[role="status"]',
+                    'Loading pull requests'
+                );
+                expect(await page.$(refreshSweep)).toBeNull();
+                expect(
+                    await page.$$eval(
+                        'p',
+                        (elements, message) =>
+                            elements.some(
+                                (element) => element.textContent === message
+                            ),
+                        emptyMessage
+                    )
+                ).toBe(false);
+                expect(
+                    await page.$eval('.pr-loading', (skeletons) =>
+                        skeletons
+                            .getAnimations({ subtree: true })
+                            .map(
+                                (animation) =>
+                                    animation.effect?.getTiming().duration
+                            )
+                    )
+                ).toEqual([2400]);
+                expect(
+                    await page.$eval(
+                        '.refresh-in-progress',
+                        (icon) => getComputedStyle(icon).animationName
+                    )
+                ).toBe('spin');
+            } finally {
+                pause.release();
+            }
+
+            await waitForDashboard(page);
+            await waitForText(page, 'p', emptyMessage);
+            if (searchStatus === 503) {
+                await waitForText(page, '[role="alert"]', '503');
+            }
+            expect(await page.$('.pr-loading')).toBeNull();
+            expect(await page.$('.refresh-in-progress')).toBeNull();
+        }
+    );
 
     it('stores canonical details encrypted and revalidates them with ETags', async () => {
         const page = await openSeededPopup(github, {

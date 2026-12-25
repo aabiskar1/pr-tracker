@@ -43,6 +43,7 @@ interface DashboardProps {
     searchTerm: string;
     handleSearch: (e: React.ChangeEvent<HTMLInputElement>) => void;
     filteredPRs: PullRequest[];
+    hasCachedPullRequests?: boolean;
     toggleHidePR: (id: number) => void;
     groupingPreferences: GroupingPreferences;
     handleGroupingModeChange: (mode: GroupingPreferences['mode']) => void;
@@ -76,6 +77,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     searchTerm,
     handleSearch,
     filteredPRs,
+    hasCachedPullRequests = filteredPRs.length > 0,
     toggleHidePR,
     groupingPreferences,
     handleGroupingModeChange,
@@ -84,6 +86,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
     const results = useRef<HTMLDivElement>(null);
     const hasResults = !isInitialLoading && filteredPRs.length > 0;
+    const showSkeletons =
+        isInitialLoading || (isLoading && !hasCachedPullRequests);
     useLayoutEffect(() => {
         // The results container persists through filtering, polling and view changes.
         if (hasResults) results.current?.classList.add('pr-results-reveal');
@@ -294,9 +298,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     onCollapseAll={() => setAllCollapsed(true)}
                 />
             </div>
-            <div ref={results}>
-                {isInitialLoading ? (
-                    <PullRequestSkeletons />
+            <div ref={results} className="relative">
+                {isLoading && hasResults && (
+                    <div className="pr-refresh-sweep" aria-hidden="true" />
+                )}
+                {showSkeletons ? (
+                    <PullRequestSkeletons rows={isInitialLoading ? 3 : 2} />
                 ) : filteredPRs.length === 0 ? (
                     <div className="text-center py-8">
                         <p className="text-muted-foreground">

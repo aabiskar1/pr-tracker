@@ -37,6 +37,37 @@
     }
 }
 
+/* One narrow layer for the whole list, regardless of the number of cards. */
+.pr-refresh-sweep {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.pr-refresh-sweep::before {
+    content: '';
+    display: block;
+    height: 100%;
+    background: linear-gradient(
+        90deg,
+        transparent 20%,
+        color-mix(in srgb, var(--popup-foreground) 18%, transparent) 50%,
+        transparent 80%
+    );
+    transform: translateX(-100%);
+    animation: pr-refresh-shimmer var(--motion-shimmer)
+        var(--motion-ease-in-out) infinite;
+}
+
+@keyframes pr-refresh-shimmer {
+    to {
+        transform: translateX(100%);
+    }
+}
+
 .pr-results-reveal {
     animation: pr-results-in var(--motion-standard) var(--motion-ease-out);
 }
