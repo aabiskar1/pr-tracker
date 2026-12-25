@@ -166,6 +166,9 @@ describe('five CI states', () => {
             expect(
                 (await readAppData(page)).preferences?.filters?.ciStatus
             ).toEqual(states);
+            await page.emulateMediaFeatures([
+                { name: 'prefers-reduced-motion', value: 'reduce' },
+            ]);
             await page.screenshot({
                 path: `screenshots/ci-status-${theme}.png`,
                 fullPage: true,
@@ -228,11 +231,19 @@ describe('five CI states', () => {
                 theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(22, 27, 34)'
             );
             expect(surface.overflow).toBe(false);
+            await page.emulateMediaFeatures([
+                { name: 'prefers-reduced-motion', value: 'reduce' },
+            ]);
             await page.evaluate(() => document.fonts.ready);
             await page.screenshot({
                 path: `screenshots/ci-advanced-${theme}.png`,
             });
             await page.keyboard.press('Space');
+            await vi.waitFor(async () =>
+                expect(
+                    (await readAppData(page)).preferences?.filters?.ciStatus
+                ).toEqual(['passing', 'failing', 'pending', 'unknown'])
+            );
             await page.keyboard.press('Tab');
             expect(
                 await page.$eval(

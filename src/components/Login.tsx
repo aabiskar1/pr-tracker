@@ -8,6 +8,7 @@ interface LoginProps {
     setToken: (token: string) => void;
     handleTokenSubmit: (e: React.FormEvent) => void;
     tokenError: string;
+    isSubmitting: boolean;
 }
 
 export const Login: React.FC<LoginProps> = ({
@@ -15,6 +16,7 @@ export const Login: React.FC<LoginProps> = ({
     setToken,
     handleTokenSubmit,
     tokenError,
+    isSubmitting,
 }) => {
     return (
         <div className="screen-auth mx-auto w-full max-w-md rounded-xl bg-background p-6 text-foreground shadow-md">
@@ -41,6 +43,7 @@ export const Login: React.FC<LoginProps> = ({
                     name="github-token"
                     type="password"
                     value={token}
+                    readOnly={isSubmitting}
                     onChange={(e) => setToken(e.target.value)}
                     placeholder="ghp_..."
                     className="px-4"
@@ -60,8 +63,10 @@ export const Login: React.FC<LoginProps> = ({
                     type="submit"
                     className="w-full"
                     aria-label="Save Token"
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting || undefined}
                 >
-                    Next
+                    {isSubmitting ? 'Checking token…' : 'Next'}
                 </Button>
             </form>
 

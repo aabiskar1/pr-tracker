@@ -8,15 +8,8 @@ body {
     background: var(--popup-background);
     color: var(--popup-foreground);
     transition:
-        background-color 0.2s ease,
-        color 0.2s ease;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    html,
-    body {
-        transition: none;
-    }
+        background-color var(--motion-standard) var(--motion-ease-out),
+        color var(--motion-standard) var(--motion-ease-out);
 }
 
 a {
@@ -97,14 +90,15 @@ a:hover {
 }
 
 .screen-prlist .pr-card-accent {
-    background: var(--popup-surface);
+    --pr-card-fill: var(--popup-surface);
+    background: var(--pr-card-fill);
     color: var(--popup-foreground);
     border-color: var(--popup-border);
     border-radius: 4px;
 }
 
 .screen-prlist .pr-card-accent.bg-muted {
-    background: var(--popup-draft-surface);
+    --pr-card-fill: var(--popup-draft-surface);
 }
 
 .screen-prlist .pr-card-title {
@@ -319,12 +313,6 @@ a:hover {
 .screen-prlist button[data-slot='button'][aria-label='Refresh Pull Requests'],
 .screen-prlist button[data-slot='button'][aria-label='Sign Out'] {
     gap: 0.4rem;
-}
-
-.screen-prlist .popup-filter-check[data-selected='true'] {
-    background: var(--popup-primary);
-    border-color: var(--popup-primary);
-    color: var(--popup-primary-foreground);
 }
 
 .screen-prlist .theme-toggle-switch + span {

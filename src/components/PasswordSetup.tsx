@@ -18,6 +18,7 @@ interface PasswordSetupProps {
     setRememberPassword: (remember: boolean) => void;
     handlePasswordSetup: (e: React.FormEvent) => void;
     passwordError: string;
+    isSubmitting: boolean;
     onBack: () => void;
 }
 
@@ -30,6 +31,7 @@ export const PasswordSetup: React.FC<PasswordSetupProps> = ({
     setRememberPassword,
     handlePasswordSetup,
     passwordError,
+    isSubmitting,
     onBack,
 }) => {
     const [showPasswordHelp, setShowPasswordHelp] = useState(false);
@@ -112,6 +114,7 @@ export const PasswordSetup: React.FC<PasswordSetupProps> = ({
                         name="new-password"
                         type="password"
                         value={password}
+                        readOnly={isSubmitting}
                         onChange={(e) => setPassword(e.target.value)}
                         className="px-4"
                         aria-label="Password"
@@ -146,6 +149,7 @@ export const PasswordSetup: React.FC<PasswordSetupProps> = ({
                         name="confirm-password"
                         type="password"
                         value={confirmPassword}
+                        readOnly={isSubmitting}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         className="px-4"
                         aria-label="Confirm Password"
@@ -172,6 +176,7 @@ export const PasswordSetup: React.FC<PasswordSetupProps> = ({
                         id="rememberPassword"
                         type="checkbox"
                         checked={rememberPassword}
+                        disabled={isSubmitting}
                         onChange={(e) => setRememberPassword(e.target.checked)}
                         className="h-4 w-4 rounded border-input text-primary focus:ring-ring"
                     />
@@ -188,9 +193,13 @@ export const PasswordSetup: React.FC<PasswordSetupProps> = ({
                     type="submit"
                     className="w-full"
                     aria-label="Create Password"
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting || undefined}
                 >
                     <FaKey className="mr-2" />
-                    Create Password & Encrypt Token
+                    {isSubmitting
+                        ? 'Setting up encryption…'
+                        : 'Create Password & Encrypt Token'}
                 </Button>
             </form>
 
@@ -221,6 +230,7 @@ export const PasswordSetup: React.FC<PasswordSetupProps> = ({
                 variant="secondary"
                 className="mt-4 w-full"
                 aria-label="Go Back"
+                disabled={isSubmitting}
             >
                 Go Back
             </Button>

@@ -71,52 +71,52 @@ export function Settings({
                 <FaCog aria-hidden="true" />
                 Settings
             </Button>
-            {open && (
-                <Card
-                    ref={panelRef}
-                    id={panelId}
-                    role="dialog"
-                    aria-label="Settings"
-                    className="absolute right-0 top-full z-50 mt-2 w-60 gap-3 p-3 shadow-lg"
-                >
-                    <h3 className="text-sm font-semibold">Settings</h3>
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-sm">Theme</span>
-                        <ThemeSwitcher
-                            theme={theme}
-                            onThemeChange={onThemeChange}
-                        />
+            <Card
+                ref={panelRef}
+                id={panelId}
+                role={open ? 'dialog' : undefined}
+                inert={!open}
+                data-open={open}
+                aria-label={open ? 'Settings' : undefined}
+                className="motion-menu origin-top-right absolute right-0 top-full z-50 mt-2 w-60 gap-3 p-3 shadow-lg"
+            >
+                <h3 className="text-sm font-semibold">Settings</h3>
+                <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm">Theme</span>
+                    <ThemeSwitcher
+                        theme={theme}
+                        onThemeChange={onThemeChange}
+                    />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm">Notifications</span>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            role="switch"
+                            aria-checked={notificationsEnabled}
+                            aria-label={
+                                notificationsEnabled
+                                    ? 'Disable notifications'
+                                    : 'Enable notifications'
+                            }
+                            onClick={onToggleNotifications}
+                            className="theme-toggle-switch relative inline-flex h-6 items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                            data-enabled={
+                                notificationsEnabled ? 'true' : 'false'
+                            }
+                        >
+                            <span className="toggle-track h-6 w-11 rounded-full" />
+                            <span
+                                className={`toggle-thumb absolute left-0.5 top-0.5 h-5 w-5 rounded-full ${notificationsEnabled ? 'translate-x-5' : 'translate-x-0'}`}
+                            />
+                        </button>
+                        <span className="text-sm text-muted-foreground">
+                            {notificationsEnabled ? 'On' : 'Off'}
+                        </span>
                     </div>
-                    <div className="flex items-center justify-between gap-3">
-                        <span className="text-sm">Notifications</span>
-                        <div className="flex items-center gap-2">
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked={notificationsEnabled}
-                                aria-label={
-                                    notificationsEnabled
-                                        ? 'Disable notifications'
-                                        : 'Enable notifications'
-                                }
-                                onClick={onToggleNotifications}
-                                className="theme-toggle-switch relative inline-flex h-6 items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                                data-enabled={
-                                    notificationsEnabled ? 'true' : 'false'
-                                }
-                            >
-                                <span className="toggle-track h-6 w-11 rounded-full transition-colors" />
-                                <span
-                                    className={`toggle-thumb absolute left-0.5 top-0.5 h-5 w-5 rounded-full transition-transform ${notificationsEnabled ? 'translate-x-5' : 'translate-x-0'}`}
-                                />
-                            </button>
-                            <span className="text-sm text-muted-foreground">
-                                {notificationsEnabled ? 'On' : 'Off'}
-                            </span>
-                        </div>
-                    </div>
-                </Card>
-            )}
+                </div>
+            </Card>
         </div>
     );
 }

@@ -460,7 +460,7 @@ export async function openSeededPopup(
     const page = await openCleanPopup();
     await seedEncryptedState(page, options);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await waitForText(page, 'h1', 'PR Tracker');
+    await waitForDashboard(page);
     const expectedPrs = options.data?.pullRequests ?? POPULATED_PRS;
     if (expectedPrs.length > 0) {
         await waitForText(page, 'li', expectedPrs[0].title);
@@ -492,7 +492,9 @@ export async function waitForText(
 
 export async function waitForDashboard(page: Page) {
     await waitForText(page, 'h1', 'PR Tracker');
-    await page.waitForSelector('[aria-label="Refresh Pull Requests"]');
+    await page.waitForSelector(
+        '.popup-header:not([inert]) [aria-label="Refresh Pull Requests"]:not([aria-busy="true"])'
+    );
 }
 
 export async function readAppData(page: Page): Promise<AppData> {

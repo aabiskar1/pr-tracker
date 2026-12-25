@@ -1,11 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
-import { FaChevronDown, FaChevronRight } from 'react-icons/fa';
+import { FaChevronRight } from 'react-icons/fa';
 import type { RepositoryGroup } from '../utils/prGrouping';
 import { Button } from './ui/button';
 import { PullRequestList } from './PullRequestList';
 
 type RepositoryGroupedListProps = {
     groups: RepositoryGroup[];
+    visibleCounts?: ReadonlyMap<string, number>;
+    exitingIds?: ReadonlySet<number>;
+    pendingHiddenIds?: ReadonlySet<number>;
     collapsedRepositories: ReadonlySet<string>;
     searchActive: boolean;
     onToggle: (key: string) => void;
@@ -14,6 +17,9 @@ type RepositoryGroupedListProps = {
 
 export function RepositoryGroupedList({
     groups,
+    visibleCounts,
+    exitingIds,
+    pendingHiddenIds,
     collapsedRepositories,
     searchActive,
     onToggle,
@@ -42,13 +48,15 @@ export function RepositoryGroupedList({
         if (
             previous &&
             (!previous.element.isConnected ||
-                previous.element.closest('[hidden]'))
+                previous.element.closest('[hidden], [inert]'))
         ) {
+            const header = buttons.current.get(previous.key);
             const target =
-                buttons.current.get(previous.key) ??
-                document.querySelector<HTMLSelectElement>(
-                    '[name="pr-grouping"]'
-                );
+                header && !header.closest('[inert]')
+                    ? header
+                    : document.querySelector<HTMLSelectElement>(
+                          '[name="pr-grouping"]'
+                      );
             target?.focus();
         }
     });
@@ -64,12 +72,18 @@ export function RepositoryGroupedList({
     return (
         <div ref={root} className="space-y-3" data-testid="repository-groups">
             {groups.map((group) => {
+                const count = visibleCounts
+                    ? (visibleCounts.get(group.key) ?? 0)
+                    : group.pullRequests.length;
                 const expanded =
                     searchActive || !collapsedRepositories.has(group.key);
                 const panelId = `${prefix}-${encodeURIComponent(group.key)}`;
-                const Chevron = expanded ? FaChevronDown : FaChevronRight;
                 return (
-                    <div key={group.key} data-repository-group={group.key}>
+                    <div
+                        key={group.key}
+                        data-repository-group={group.key}
+                        inert={count === 0}
+                    >
                         <h2 className="mb-2">
                             <Button
                                 ref={(button) => {
@@ -94,15 +108,16 @@ export function RepositoryGroupedList({
                                     if (!searchActive) onToggle(group.key);
                                 }}
                             >
-                                <Chevron size={12} aria-hidden="true" />
+                                <FaChevronRight
+                                    className="repository-chevron"
+                                    size={12}
+                                    aria-hidden="true"
+                                />
                                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                                     {group.name}
                                 </span>
                                 <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                                    {group.pullRequests.length}{' '}
-                                    {group.pullRequests.length === 1
-                                        ? 'PR'
-                                        : 'PRs'}
+                                    {count} {count === 1 ? 'PR' : 'PRs'}
                                 </span>
                             </Button>
                         </h2>
@@ -110,6 +125,8 @@ export function RepositoryGroupedList({
                             {expanded && (
                                 <PullRequestList
                                     pullRequests={group.pullRequests}
+                                    exitingIds={exitingIds}
+                                    pendingHiddenIds={pendingHiddenIds}
                                     onToggleHide={onToggleHide}
                                 />
                             )}

@@ -48,7 +48,7 @@ export function measureStatusContrast(doc: Document = document) {
     };
     const rows = Array.from(
         doc.querySelectorAll(
-            '[data-slot="badge"][data-ci-status], [data-slot="badge"][data-review-status], .popup-draft-badge, .popup-filter-check[data-selected="true"], .ci-advanced-dropdown label'
+            '[data-slot="badge"][data-ci-status], [data-slot="badge"][data-review-status], .popup-draft-badge, input:checked + .popup-filter-check, .ci-advanced-dropdown[role="dialog"] label'
         )
     ).map((element) => {
         const style = view.getComputedStyle(element);

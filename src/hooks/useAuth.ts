@@ -23,11 +23,12 @@ export function useAuth() {
     const [confirmPassword, setConfirmPassword] = useState<string>('');
     const [rememberPassword, setRememberPassword] = useState<boolean>(false);
     const [authState, setAuthState] = useState<AuthState>('initializing');
-    const [isLoading, setIsLoading] = useState(true);
+    const [isSubmitting, setIsSubmitting] = useState(false);
     const [tokenError, setTokenError] = useState<string>('');
     const [passwordError, setPasswordError] = useState<string>('');
 
     useEffect(() => {
+        let current = true;
         const initializeApp = async () => {
             try {
                 // First check if we have a remembered password
@@ -38,6 +39,7 @@ export function useAuth() {
                         hasRememberedPassword: boolean;
                         password?: string;
                     };
+                if (!current) return;
 
                 if (
                     rememberedPasswordResponse &&
@@ -48,19 +50,12 @@ export function useAuth() {
                     setPassword(rememberedPasswordResponse.password);
                     setAuthState('authenticated');
 
-                    // Trigger a throttled background refresh
-                    console.log('Triggering background PR refresh...');
-                    await browser.runtime.sendMessage({
-                        type: 'CHECK_PRS',
-                        password: rememberedPasswordResponse.password,
-                    });
-
-                    setIsLoading(false);
                     return;
                 }
 
                 const isEncryptionSetup = await hasEncryptionSetup();
                 const hasToken = await hasStoredToken();
+                if (!current) return;
 
                 if (!hasToken) {
                     setAuthState('login-needed');
@@ -69,15 +64,20 @@ export function useAuth() {
                 } else {
                     setAuthState('password-entry');
                 }
-
-                setIsLoading(false);
             } catch (error) {
+                if (!current) return;
                 console.error('Error initializing app:', error);
-                setIsLoading(false);
+                setPasswordError(
+                    'Unable to restore the session. Please try signing in again.'
+                );
+                setAuthState('password-entry');
             }
         };
 
-        initializeApp();
+        void initializeApp();
+        return () => {
+            current = false;
+        };
     }, []);
 
     const validateToken = async (tokenToCheck: string) => {
@@ -178,21 +178,22 @@ export function useAuth() {
 
     const handleTokenSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        setIsLoading(true);
+        if (isSubmitting) return;
+        setIsSubmitting(true);
         setTokenError('');
 
-        const isValid = await validateToken(token);
-        if (isValid) {
-            console.log('Token valid, moving to password setup');
-            setAuthState('password-setup');
-            setIsLoading(false);
-        } else {
-            setIsLoading(false);
+        try {
+            if (await validateToken(token)) {
+                setAuthState('password-setup');
+            }
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
     const handlePasswordSetup = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isSubmitting) return;
         setPasswordError('');
 
         if (password.length < 8) {
@@ -205,33 +206,30 @@ export function useAuth() {
             return;
         }
 
-        setIsLoading(true);
+        setIsSubmitting(true);
         try {
             await encryptToken(token, password);
 
-            await browser.runtime.sendMessage({
+            const accepted = await browser.runtime.sendMessage({
                 type: 'SET_PASSWORD',
                 password,
                 remember: rememberPassword,
             });
 
+            if (accepted !== true)
+                throw new Error('Background did not accept password setup');
             setAuthState('authenticated');
-
-            await browser.runtime.sendMessage({
-                type: 'CHECK_PRS',
-                password,
-            });
-
-            setIsLoading(false);
         } catch (error) {
             console.error('Error setting up password:', error);
             setPasswordError('Error setting up encryption. Please try again.');
-            setIsLoading(false);
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
     const handlePasswordEntry = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isSubmitting) return;
         setPasswordError('');
 
         if (!password) {
@@ -239,38 +237,35 @@ export function useAuth() {
             return;
         }
 
-        setIsLoading(true);
+        setIsSubmitting(true);
         try {
             const isValid = await validatePasswordService(password);
             if (!isValid) {
                 setPasswordError('Incorrect password');
-                setIsLoading(false);
                 return;
             }
 
-            await browser.runtime.sendMessage({
+            const accepted = await browser.runtime.sendMessage({
                 type: 'SET_PASSWORD',
                 password,
                 remember: rememberPassword,
             });
 
+            if (accepted !== true)
+                throw new Error(
+                    'Background did not accept the password session'
+                );
             setAuthState('authenticated');
-
-            await browser.runtime.sendMessage({
-                type: 'CHECK_PRS',
-                password,
-            });
-
-            setIsLoading(false);
         } catch (error) {
             console.error('Error validating password:', error);
             setPasswordError('Error validating password. Please try again.');
-            setIsLoading(false);
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
     const handleSignOut = async () => {
-        setIsLoading(true);
+        setIsSubmitting(true);
         try {
             const locked = await browser.runtime.sendMessage({
                 type: 'CLEAR_SESSION',
@@ -286,7 +281,7 @@ export function useAuth() {
         } catch (error) {
             console.error('Error signing out:', error);
         }
-        setIsLoading(false);
+        setIsSubmitting(false);
     };
 
     const handleReset = async (): Promise<boolean> => {
@@ -319,7 +314,7 @@ export function useAuth() {
         rememberPassword,
         setRememberPassword,
         authState,
-        isLoading,
+        isSubmitting,
         tokenError,
         passwordError,
         handleTokenSubmit,

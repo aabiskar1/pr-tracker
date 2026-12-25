@@ -15,6 +15,8 @@ import { groupPullRequests } from '../utils/prGrouping';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { LastChecked } from './LastChecked';
+import { PullRequestSkeletons } from './PullRequestSkeletons';
+import { usePullRequestMotion } from '../hooks/usePullRequestMotion';
 
 interface DashboardProps {
     globalError: string;
@@ -24,6 +26,8 @@ interface DashboardProps {
     notificationsEnabled: boolean;
     handleToggleNotifications: () => void;
     isLoading: boolean;
+    isInitialLoading?: boolean;
+    isHydrating?: boolean;
     refreshPullRequests: () => void;
     lastSuccessfulRefreshAt?: string;
     handleSignOut: () => void;
@@ -41,7 +45,9 @@ interface DashboardProps {
     searchTerm: string;
     handleSearch: (e: React.ChangeEvent<HTMLInputElement>) => void;
     filteredPRs: PullRequest[];
+    pullRequests?: PullRequest[];
     toggleHidePR: (id: number) => void;
+    pendingHiddenIds?: ReadonlySet<number>;
     groupingPreferences: GroupingPreferences;
     handleGroupingModeChange: (mode: GroupingPreferences['mode']) => void;
     handleRepositoryToggle: (key: string) => void;
@@ -56,6 +62,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     notificationsEnabled,
     handleToggleNotifications,
     isLoading,
+    isInitialLoading = false,
+    isHydrating = isInitialLoading,
     refreshPullRequests,
     lastSuccessfulRefreshAt,
     handleSignOut,
@@ -73,18 +81,57 @@ export const Dashboard: React.FC<DashboardProps> = ({
     searchTerm,
     handleSearch,
     filteredPRs,
+    pullRequests,
     toggleHidePR,
+    pendingHiddenIds,
     groupingPreferences,
     handleGroupingModeChange,
     handleRepositoryToggle,
     handleRepositoriesCollapsed,
 }) => {
+    const hasResults = !isInitialLoading && filteredPRs.length > 0;
+    const isRefreshing = isLoading && !isInitialLoading;
+    const showSkeletons =
+        isInitialLoading ||
+        (isLoading && (pullRequests ?? filteredPRs).length === 0);
+    const { results, displayed, exitingIds, toggleCard } = usePullRequestMotion(
+        {
+            pullRequests,
+            visible: filteredPRs,
+            refreshedAt: lastSuccessfulRefreshAt,
+            query: customQuery,
+            view: JSON.stringify([
+                searchTerm,
+                sortOption,
+                filterState,
+                groupingPreferences.mode,
+            ]),
+            initialLoading: isInitialLoading,
+            showHidden: filterState.showHidden,
+            toggleHide: toggleHidePR,
+        }
+    );
+
     const groups = useMemo(
         () =>
             groupingPreferences.mode === 'repository'
                 ? groupPullRequests(filteredPRs)
                 : [],
         [filteredPRs, groupingPreferences.mode]
+    );
+    const displayedGroups = useMemo(
+        () =>
+            groupingPreferences.mode === 'repository' && exitingIds.size > 0
+                ? groupPullRequests(displayed)
+                : groups,
+        [displayed, exitingIds, groupingPreferences.mode, groups]
+    );
+    const groupCounts = useMemo(
+        () =>
+            new Map(
+                groups.map((group) => [group.key, group.pullRequests.length])
+            ),
+        [groups]
     );
     const [unavailableCollapsed, setUnavailableCollapsed] = useState<string[]>(
         []
@@ -155,7 +202,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </Button>
                 </div>
             )}
-            <header className="popup-header mb-4 flex flex-nowrap items-center justify-between gap-3">
+            <header
+                className="popup-header mb-4 flex flex-nowrap items-center justify-between gap-3"
+                inert={isHydrating}
+            >
                 <div className="flex shrink-0 items-center gap-2">
                     <img
                         src={browser.runtime.getURL('branding/watchtower.png')}
@@ -206,10 +256,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         onClick={refreshPullRequests}
                         size="sm"
                         aria-label="Refresh Pull Requests"
+                        aria-busy={isLoading || undefined}
+                        disabled={isLoading}
                     >
                         <FaSync
                             aria-hidden="true"
-                            className={isLoading ? 'animate-spin' : ''}
+                            className={
+                                isRefreshing ? 'refresh-in-progress' : ''
+                            }
                         />
                         Refresh
                     </Button>
@@ -230,7 +284,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </Button>
                 </div>
             </header>
-            <div className="mb-4">
+            <div className="mb-4" inert={isHydrating}>
                 <FilterBar
                     filters={filterState}
                     onFilterChange={handleFilterChange}
@@ -243,11 +297,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     handleResetCustomQuery={handleResetCustomQuery}
                     isCustomQueryActive={isCustomQueryActive}
                     customQuery={customQuery}
+                    isRefreshBusy={isLoading}
                 />
             </div>
 
             {/* Search PRs input */}
-            <div className="relative mb-2 leading-none">
+            <div className="relative mb-2 leading-none" inert={isHydrating}>
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                     <FaSearch className="text-muted-foreground" />
                 </div>
@@ -263,35 +318,52 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 />
             </div>
 
-            <GroupingControls
-                mode={groupingPreferences.mode}
-                onModeChange={handleGroupingModeChange}
-                prCount={filteredPRs.length}
-                repositoryCount={groups.length}
-                searchActive={searchTerm.length > 0}
-                onExpandAll={() => setAllCollapsed(false)}
-                onCollapseAll={() => setAllCollapsed(true)}
-            />
-            {filteredPRs.length === 0 ? (
-                <div className="text-center py-8">
-                    <p className="text-muted-foreground">
-                        No pull requests found
-                    </p>
-                </div>
-            ) : groupingPreferences.mode === 'repository' ? (
-                <RepositoryGroupedList
-                    groups={groups}
-                    collapsedRepositories={collapsedRepositories}
+            <div
+                inert={isHydrating}
+                className={isHydrating ? 'invisible' : undefined}
+            >
+                <GroupingControls
+                    mode={groupingPreferences.mode}
+                    onModeChange={handleGroupingModeChange}
+                    prCount={filteredPRs.length}
+                    repositoryCount={groups.length}
                     searchActive={searchTerm.length > 0}
-                    onToggle={toggleRepository}
-                    onToggleHide={toggleHidePR}
+                    onExpandAll={() => setAllCollapsed(false)}
+                    onCollapseAll={() => setAllCollapsed(true)}
                 />
-            ) : (
-                <PullRequestList
-                    pullRequests={filteredPRs}
-                    onToggleHide={toggleHidePR}
-                />
-            )}
+            </div>
+            <div ref={results} className="relative">
+                {isRefreshing && hasResults && (
+                    <div className="pr-refresh-sweep" aria-hidden="true" />
+                )}
+                {showSkeletons ? (
+                    <PullRequestSkeletons rows={isInitialLoading ? 3 : 2} />
+                ) : displayed.length === 0 ? (
+                    <div className="text-center py-8">
+                        <p className="text-muted-foreground">
+                            No pull requests found
+                        </p>
+                    </div>
+                ) : groupingPreferences.mode === 'repository' ? (
+                    <RepositoryGroupedList
+                        groups={displayedGroups}
+                        visibleCounts={groupCounts}
+                        exitingIds={exitingIds}
+                        pendingHiddenIds={pendingHiddenIds}
+                        collapsedRepositories={collapsedRepositories}
+                        searchActive={searchTerm.length > 0}
+                        onToggle={toggleRepository}
+                        onToggleHide={toggleCard}
+                    />
+                ) : (
+                    <PullRequestList
+                        pullRequests={displayed}
+                        exitingIds={exitingIds}
+                        pendingHiddenIds={pendingHiddenIds}
+                        onToggleHide={toggleCard}
+                    />
+                )}
+            </div>
         </div>
     );
 };

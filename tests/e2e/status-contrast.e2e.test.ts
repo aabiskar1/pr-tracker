@@ -53,6 +53,9 @@ it.each(['light', 'dark'] as const)(
         );
         const popup = await (await target).asPage();
         try {
+            await popup.emulateMediaFeatures([
+                { name: 'prefers-reduced-motion', value: 'reduce' },
+            ]);
             await popup.waitForFunction(
                 () => document.querySelectorAll('.pr-card-accent').length === 6
             );

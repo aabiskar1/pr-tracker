@@ -4,6 +4,17 @@
  * These semantic variables are the source of truth for shared primitives and
  * migrated production UI.
  */
+:root {
+    --motion-fast: 150ms;
+    --motion-standard: 180ms;
+    --motion-expand: 220ms;
+    --motion-dismiss: 120ms;
+    --motion-shimmer: 2400ms;
+    --motion-ease-out: cubic-bezier(0.2, 0.65, 0.3, 1);
+    --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+    --motion-ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
+}
+
 :root,
 [data-theme='light'] {
     color-scheme: light;

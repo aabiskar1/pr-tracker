@@ -402,7 +402,7 @@ describe('usePullRequests preference persistence', () => {
             );
             expect(hookHarness.setters[7]).toHaveBeenCalledWith(true);
             expect(hookHarness.setters[8]).toHaveBeenCalledWith(false);
-            expect(hookHarness.setters[2]).toHaveBeenCalledWith(false);
+            expect(hookHarness.setters[12]).toHaveBeenCalledWith(true);
         });
     });
 
@@ -617,6 +617,93 @@ describe('usePullRequests preference persistence', () => {
         expect(decryptAppData).not.toHaveBeenCalled();
         expect(hookHarness.setters[2].mock.calls).toEqual([[true], [false]]);
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+        'refreshPullRequests',
+        'handleSaveCustomQuery',
+        'handleResetCustomQuery',
+    ] as const)(
+        'blocks synchronous duplicate and competing submissions while %s owns the request',
+        async (action) => {
+            const completion = deferred<boolean>();
+            vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+                completion.promise
+            );
+            const preferences = renderPreferences({
+                5: 'is:pr org:acme',
+                6: 'is:pr org:octo',
+                7: true,
+            });
+            const first = preferences[action]();
+            await Promise.all([
+                preferences.refreshPullRequests(),
+                preferences.handleSaveCustomQuery(),
+                preferences.handleResetCustomQuery(),
+            ]);
+            expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(1);
+            expect(hookHarness.setters[2].mock.calls).toEqual([[true]]);
+            expect(hookHarness.setters[5].mock.calls).toEqual(
+                action === 'handleSaveCustomQuery'
+                    ? [['is:pr org:octo']]
+                    : action === 'handleResetCustomQuery'
+                      ? [['']]
+                      : []
+            );
+            completion.resolve(true);
+            await first;
+            expect(hookHarness.setters[2].mock.calls).toEqual([
+                [true],
+                [false],
+            ]);
+        }
+    );
+
+    it('blocks submissions during startup and retires a pending query write on session teardown', async () => {
+        const startup = deferred<boolean>();
+        const write = deferred<boolean>();
+        vi.mocked(browser.runtime.sendMessage)
+            .mockReturnValueOnce(startup.promise)
+            .mockReturnValueOnce(write.promise);
+        const preferences = renderPreferences({ 6: 'is:pr org:octo' });
+        const retireSession = hookHarness.effects[4]() as () => void;
+
+        await Promise.all([
+            preferences.refreshPullRequests(),
+            preferences.handleSaveCustomQuery(),
+            preferences.handleResetCustomQuery(),
+        ]);
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+            type: 'CHECK_PRS',
+            password: PASSWORD,
+        });
+        expect(hookHarness.setters[5]).not.toHaveBeenCalled();
+
+        startup.resolve(false);
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[13]).toHaveBeenCalledWith(false)
+        );
+        const save = preferences.handleSaveCustomQuery();
+        expect(browser.runtime.sendMessage).toHaveBeenLastCalledWith({
+            type: 'UPDATE_APP_DATA',
+            mutation: {
+                kind: 'set-custom-query',
+                customQuery: 'is:pr org:octo',
+            },
+        });
+        retireSession();
+        write.resolve(true);
+        await save;
+        expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(2);
+
+        const nextSession = renderPreferences();
+        await nextSession.refreshPullRequests();
+        expect(browser.runtime.sendMessage).toHaveBeenLastCalledWith({
+            type: 'CHECK_PRS',
+            password: PASSWORD,
+            manual: true,
+        });
+        expect(hookHarness.setters[2].mock.calls).toEqual([[true], [false]]);
     });
 
     it.each([
@@ -874,5 +961,35 @@ describe('usePullRequests preference persistence', () => {
             type: 'UPDATE_APP_DATA',
             mutation: { kind: 'set-hidden', id: 1, hidden: true },
         });
+    });
+
+    it('ignores a repeat toggle while saving and rolls back a rejected hide', async () => {
+        const stored = appData();
+        const save = deferred<boolean>();
+        vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+            save.promise
+        );
+        const preferences = renderPreferences({ 0: stored.pullRequests });
+
+        const first = preferences.toggleHidePR(1);
+        await preferences.toggleHidePR(1);
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+            type: 'UPDATE_APP_DATA',
+            mutation: { kind: 'set-hidden', id: 1, hidden: true },
+        });
+        const optimistic = hookHarness.setters[0].mock.calls[0][0](
+            stored.pullRequests
+        ) as PullRequest[];
+        expect(optimistic[0].hidden).toBe(true);
+
+        save.resolve(false);
+        await first;
+        const rollback = hookHarness.setters[0].mock.calls[1][0](
+            optimistic
+        ) as PullRequest[];
+        expect(rollback[0].hidden).toBe(false);
+        expect(hookHarness.setters[9]).toHaveBeenCalledWith(
+            'Could not update the pull request visibility. Please try again.'
+        );
     });
 });

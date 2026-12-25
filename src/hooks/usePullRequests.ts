@@ -37,7 +37,7 @@ const QUERY_COMMUNICATION_ERROR =
 export function usePullRequests(password: string, authState: AuthState) {
     const [pullRequests, setPullRequests] = useState<PullRequest[]>([]);
     const [searchTerm, setSearchTerm] = useState('');
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading, setIsLoading] = useState(false);
     const [filterState, setFilterState] =
         useState<FilterState>(DEFAULT_FILTERS);
     const [sortOption, setSortOption] = useState<SortOption>('newest');
@@ -53,6 +53,15 @@ export function usePullRequests(password: string, authState: AuthState) {
     >(undefined);
     const [groupingPreferences, setGroupingPreferences] =
         useState<GroupingPreferences>(normalizeGroupingPreferences(undefined));
+    const [hasLoaded, setHasLoaded] = useState(false);
+    const [isStartupRefreshing, setIsStartupRefreshing] = useState(true);
+    const [pendingHiddenIds, setPendingHiddenIds] = useState<
+        ReadonlySet<number>
+    >(() => new Set());
+    const startupRefreshRef = useRef<Promise<void> | null>(null);
+    const refreshOperationRef = useRef<symbol | null>(null);
+    const hasCachedPullRequestsRef = useRef(false);
+    const pendingHiddenChanges = useRef(new Map<number, boolean>());
     const groupingRef = useRef(groupingPreferences);
     // Saved state plus ordered explicit operations drives the optimistic view.
     // Search expansion never enters this queue or changes encrypted preferences.
@@ -99,7 +108,6 @@ export function usePullRequests(password: string, authState: AuthState) {
                     groupingRef.current = grouping;
                     setGroupingPreferences(grouping);
                 }
-                setLastSuccessfulRefreshAt(appData?.lastSuccessfulRefreshAt);
                 if (appData && appData.pullRequests) {
                     console.log('Loaded pull requests from encrypted storage');
 
@@ -116,10 +124,13 @@ export function usePullRequests(password: string, authState: AuthState) {
                         appData.pullRequests as PullRequest[]
                     ).map((pr) => ({
                         ...pr,
-                        hidden: hiddenSet.has(pr.id),
+                        hidden:
+                            pendingHiddenChanges.current.get(pr.id) ??
+                            hiddenSet.has(pr.id),
                     }));
 
                     setPullRequests(mergedPRs);
+                    hasCachedPullRequestsRef.current = mergedPRs.length > 0;
 
                     // Load preferences
                     if (appData.preferences) {
@@ -155,6 +166,7 @@ export function usePullRequests(password: string, authState: AuthState) {
                         }
                     }
                 }
+                setLastSuccessfulRefreshAt(appData?.lastSuccessfulRefreshAt);
             }
         } catch (error) {
             console.error('Error loading pull requests:', error);
@@ -176,19 +188,32 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const runLoadingOperation = async (
-        operation: () => Promise<void>,
+        operation: (isCurrent: () => boolean) => Promise<void>,
         userMessage: string,
         logMessage: string
     ): Promise<void> => {
+        if (
+            authState !== 'authenticated' ||
+            !password ||
+            refreshOperationRef.current
+        )
+            return;
+
+        const request = Symbol();
+        refreshOperationRef.current = request;
+        const isCurrent = () => refreshOperationRef.current === request;
         setIsLoading(true);
         setGlobalError('');
         try {
-            await operation();
+            await operation(isCurrent);
         } catch (error) {
             console.error(logMessage, error);
-            setGlobalError(userMessage);
+            if (isCurrent()) setGlobalError(userMessage);
         } finally {
-            setIsLoading(false);
+            if (isCurrent()) {
+                refreshOperationRef.current = null;
+                setIsLoading(false);
+            }
         }
     };
 
@@ -214,7 +239,12 @@ export function usePullRequests(password: string, authState: AuthState) {
     }, [loadPullRequests]);
 
     useEffect(() => {
+        const reloadState = reloadStateRef.current;
         requestPullRequestReloadRef.current = requestPullRequestReload;
+        return () => {
+            requestPullRequestReloadRef.current = null;
+            reloadState.trailingRequested = false;
+        };
     }, [requestPullRequestReload]);
 
     // Listen for messages from background script
@@ -279,33 +309,67 @@ export function usePullRequests(password: string, authState: AuthState) {
 
     // Initial load
     useEffect(() => {
+        let current = true;
         if (authState === 'authenticated') {
             void (async () => {
                 try {
                     await requestPullRequestReload();
                 } finally {
-                    setIsLoading(false);
+                    if (current) setHasLoaded(true);
                 }
             })();
         } else {
+            setHasLoaded(false);
             setIsLoading(false);
         }
+        return () => {
+            current = false;
+        };
     }, [authState, requestPullRequestReload]);
 
-    // Request fresh data when popup opens
+    // Keep the first refresh independent of password verification and cached data hydration.
     useEffect(() => {
-        if (authState === 'authenticated' && password) {
-            console.log('Popup authenticated, requesting fresh data...');
-            browser.runtime
-                .sendMessage({
-                    type: 'POPUP_OPENED',
-                    timestamp: Date.now(),
-                })
-                .catch(() => {
-                    console.log('Could not send POPUP_OPENED message');
-                });
-        }
-    }, [authState, password]);
+        if (authState !== 'authenticated' || !password) return;
+        const request = Symbol();
+        refreshOperationRef.current = request;
+        // React can replay the effect on mount. Both passes share the same request.
+        startupRefreshRef.current ??= browser.runtime
+            .sendMessage({
+                type: 'CHECK_PRS',
+                password,
+            })
+            .then((completed) => {
+                if (completed !== true)
+                    throw new Error('Background refresh did not complete');
+            })
+            .catch((error) => {
+                console.error(
+                    'Failed to request the initial PR refresh:',
+                    error
+                );
+            });
+        void (async () => {
+            try {
+                await startupRefreshRef.current;
+                if (refreshOperationRef.current !== request) return;
+                // Storage changes own ordinary reloads. When there is no cached
+                // list, confirm the committed result before showing an empty state.
+                await (hasCachedPullRequestsRef.current
+                    ? reloadStateRef.current.inFlight
+                    : requestPullRequestReload());
+            } finally {
+                if (refreshOperationRef.current === request) {
+                    refreshOperationRef.current = null;
+                    setIsStartupRefreshing(false);
+                }
+            }
+        })();
+        return () => {
+            // Retire any popup operation so a pending query write cannot start
+            // a follow-up refresh after this authenticated session unmounts.
+            refreshOperationRef.current = null;
+        };
+    }, [authState, password, requestPullRequestReload]);
 
     useEffect(() => {
         if (
@@ -528,18 +592,16 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const handleSaveCustomQuery = async () => {
-        setCustomQuery(customQueryInput);
-        setIsCustomQueryActive(true);
-
         await runLoadingOperation(
-            async () => {
-                if (password && authState === 'authenticated') {
-                    await persistAppDataMutation({
-                        kind: 'set-custom-query',
-                        customQuery: customQueryInput,
-                    });
-                }
-                await requestPullRequestRefresh(customQueryInput);
+            async (isCurrent) => {
+                setCustomQuery(customQueryInput);
+                setIsCustomQueryActive(true);
+                await persistAppDataMutation({
+                    kind: 'set-custom-query',
+                    customQuery: customQueryInput,
+                });
+                if (isCurrent())
+                    await requestPullRequestRefresh(customQueryInput);
             },
             QUERY_COMMUNICATION_ERROR,
             'Failed to update the custom query:'
@@ -547,19 +609,16 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const handleResetCustomQuery = async () => {
-        setCustomQuery('');
-        setCustomQueryInput('');
-        setIsCustomQueryActive(false);
-
         await runLoadingOperation(
-            async () => {
-                if (password && authState === 'authenticated') {
-                    await persistAppDataMutation({
-                        kind: 'set-custom-query',
-                        customQuery: null,
-                    });
-                }
-                await requestPullRequestRefresh(null);
+            async (isCurrent) => {
+                setCustomQuery('');
+                setCustomQueryInput('');
+                setIsCustomQueryActive(false);
+                await persistAppDataMutation({
+                    kind: 'set-custom-query',
+                    customQuery: null,
+                });
+                if (isCurrent()) await requestPullRequestRefresh(null);
             },
             QUERY_COMMUNICATION_ERROR,
             'Failed to reset the custom query:'
@@ -586,27 +645,42 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const toggleHidePR = async (id: number) => {
-        // Optimistic update locally
-        const updatedPRs = pullRequests.map((pr) =>
-            pr.id === id ? { ...pr, hidden: !pr.hidden } : pr
-        );
-        setPullRequests(updatedPRs);
+        const pr = pullRequests.find((item) => item.id === id);
+        const pending = pendingHiddenChanges.current;
+        if (
+            !pr ||
+            pending.has(id) ||
+            !password ||
+            authState !== 'authenticated'
+        )
+            return;
 
-        if (password && authState === 'authenticated') {
-            try {
-                const hidden =
-                    updatedPRs.find((pr) => pr.id === id)?.hidden === true;
-                await persistAppDataMutation({
-                    kind: 'set-hidden',
-                    id,
-                    hidden,
-                });
-            } catch (error) {
-                console.error(
-                    'Failed to update hidden status in storage:',
-                    error
-                );
-            }
+        const hidden = !pr.hidden;
+        const update = (value: boolean) =>
+            setPullRequests((items) =>
+                items.map((item) =>
+                    item.id === id ? { ...item, hidden: value } : item
+                )
+            );
+        pending.set(id, hidden);
+        setPendingHiddenIds(new Set(pending.keys()));
+        update(hidden);
+        try {
+            await persistAppDataMutation({ kind: 'set-hidden', id, hidden });
+            // A reload which began before persistence may still contain the old value.
+            await reloadStateRef.current.inFlight;
+        } catch (error) {
+            pending.delete(id);
+            update(!hidden);
+            setGlobalError(
+                'Could not update the pull request visibility. Please try again.'
+            );
+            console.error('Failed to update hidden status in storage:', error);
+            // Reconcile with the authoritative hidden IDs if a write only partially completed.
+            void requestPullRequestReload();
+        } finally {
+            pending.delete(id);
+            setPendingHiddenIds(new Set(pending.keys()));
         }
     };
 
@@ -627,7 +701,10 @@ export function usePullRequests(password: string, authState: AuthState) {
         lastSuccessfulRefreshAt,
         filteredPRs,
         searchTerm,
-        isLoading,
+        isLoading: isLoading || isStartupRefreshing,
+        isHydrating: !hasLoaded,
+        isInitialLoading:
+            !hasLoaded || (isStartupRefreshing && pullRequests.length === 0),
         filterState,
         sortOption,
         customQuery,
@@ -646,5 +723,6 @@ export function usePullRequests(password: string, authState: AuthState) {
         handleToggleNotifications,
         refreshPullRequests,
         toggleHidePR,
+        pendingHiddenIds,
     };
 }

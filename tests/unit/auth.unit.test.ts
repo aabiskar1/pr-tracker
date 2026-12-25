@@ -368,12 +368,10 @@ describe('useAuth token validation and state transitions', () => {
     });
 
     it('restores a remembered password and transitions directly to authenticated', async () => {
-        vi.mocked(browser.runtime.sendMessage)
-            .mockResolvedValueOnce({
-                hasRememberedPassword: true,
-                password: PASSWORD,
-            })
-            .mockResolvedValueOnce(true);
+        vi.mocked(browser.runtime.sendMessage).mockResolvedValueOnce({
+            hasRememberedPassword: true,
+            password: PASSWORD,
+        });
         renderAuth();
 
         hookHarness.effects[0]();
@@ -383,11 +381,9 @@ describe('useAuth token validation and state transitions', () => {
             expect(hookHarness.setters[4]).toHaveBeenCalledWith(
                 'authenticated'
             );
-            expect(hookHarness.setters[5]).toHaveBeenCalledWith(false);
         });
-        expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(2, {
-            type: 'CHECK_PRS',
-            password: PASSWORD,
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+            type: 'GET_REMEMBERED_PASSWORD',
         });
         expect(hasEncryptionSetup).not.toHaveBeenCalled();
         expect(hasStoredToken).not.toHaveBeenCalled();
@@ -423,12 +419,11 @@ describe('useAuth token validation and state transitions', () => {
 
             await vi.waitFor(() => {
                 expect(hookHarness.setters[4]).toHaveBeenCalledWith(expected);
-                expect(hookHarness.setters[5]).toHaveBeenCalledWith(false);
             });
         }
     );
 
-    it('encrypts a new token, sets the session option, refreshes, and authenticates', async () => {
+    it('encrypts a new token, sets the session option, and authenticates', async () => {
         vi.mocked(browser.runtime.sendMessage).mockResolvedValue(true);
         const auth = renderAuth({
             0: TOKEN,
@@ -440,16 +435,12 @@ describe('useAuth token validation and state transitions', () => {
         await auth.handlePasswordSetup(formEvent());
 
         expect(encryptToken).toHaveBeenCalledWith(TOKEN, PASSWORD);
-        expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(1, {
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
             type: 'SET_PASSWORD',
             password: PASSWORD,
             remember: true,
         });
         expect(hookHarness.setters[4]).toHaveBeenCalledWith('authenticated');
-        expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(2, {
-            type: 'CHECK_PRS',
-            password: PASSWORD,
-        });
     });
 
     it('shows a safe setup error and does not authenticate when encryption setup fails', async () => {
@@ -529,6 +520,20 @@ describe('useAuth token validation and state transitions', () => {
         );
         expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
         expect(hookHarness.setters[4]).not.toHaveBeenCalled();
+    });
+
+    it('keeps the password-entry state if the background rejects the session', async () => {
+        vi.mocked(validatePassword).mockResolvedValue(true);
+        vi.mocked(browser.runtime.sendMessage).mockResolvedValue(false);
+        const auth = renderAuth({ 1: PASSWORD });
+
+        await auth.handlePasswordEntry(formEvent());
+
+        expect(hookHarness.setters[7]).toHaveBeenCalledWith(
+            'Error validating password. Please try again.'
+        );
+        expect(hookHarness.setters[4]).not.toHaveBeenCalled();
+        expect(hookHarness.setters[5]).toHaveBeenLastCalledWith(false);
     });
 
     it('signs out by clearing only the session and preserving encrypted storage', async () => {
