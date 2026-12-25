@@ -402,7 +402,7 @@ describe('usePullRequests preference persistence', () => {
             );
             expect(hookHarness.setters[7]).toHaveBeenCalledWith(true);
             expect(hookHarness.setters[8]).toHaveBeenCalledWith(false);
-            expect(hookHarness.setters[2]).toHaveBeenCalledWith(false);
+            expect(hookHarness.setters[12]).toHaveBeenCalledWith(true);
         });
     });
 

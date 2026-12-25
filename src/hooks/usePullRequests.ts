@@ -37,7 +37,7 @@ const QUERY_COMMUNICATION_ERROR =
 export function usePullRequests(password: string, authState: AuthState) {
     const [pullRequests, setPullRequests] = useState<PullRequest[]>([]);
     const [searchTerm, setSearchTerm] = useState('');
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading, setIsLoading] = useState(false);
     const [filterState, setFilterState] =
         useState<FilterState>(DEFAULT_FILTERS);
     const [sortOption, setSortOption] = useState<SortOption>('newest');
@@ -54,6 +54,9 @@ export function usePullRequests(password: string, authState: AuthState) {
     const [groupingPreferences, setGroupingPreferences] =
         useState<GroupingPreferences>(normalizeGroupingPreferences(undefined));
     const [hasLoaded, setHasLoaded] = useState(false);
+    const [isStartupRefreshing, setIsStartupRefreshing] = useState(true);
+    const startupRefreshRef = useRef<Promise<void> | null>(null);
+    const hasCachedPullRequestsRef = useRef(false);
     const groupingRef = useRef(groupingPreferences);
     // Saved state plus ordered explicit operations drives the optimistic view.
     // Search expansion never enters this queue or changes encrypted preferences.
@@ -121,6 +124,7 @@ export function usePullRequests(password: string, authState: AuthState) {
                     }));
 
                     setPullRequests(mergedPRs);
+                    hasCachedPullRequestsRef.current = mergedPRs.length > 0;
 
                     // Load preferences
                     if (appData.preferences) {
@@ -216,6 +220,10 @@ export function usePullRequests(password: string, authState: AuthState) {
 
     useEffect(() => {
         requestPullRequestReloadRef.current = requestPullRequestReload;
+        return () => {
+            requestPullRequestReloadRef.current = null;
+            reloadStateRef.current.trailingRequested = false;
+        };
     }, [requestPullRequestReload]);
 
     // Listen for messages from background script
@@ -287,7 +295,6 @@ export function usePullRequests(password: string, authState: AuthState) {
                     await requestPullRequestReload();
                 } finally {
                     if (current) setHasLoaded(true);
-                    setIsLoading(false);
                 }
             })();
         } else {
@@ -299,20 +306,43 @@ export function usePullRequests(password: string, authState: AuthState) {
         };
     }, [authState, requestPullRequestReload]);
 
-    // Request fresh data when popup opens
+    // Keep the first refresh independent of password verification and cached data hydration.
     useEffect(() => {
-        if (authState === 'authenticated' && password) {
-            console.log('Popup authenticated, requesting fresh data...');
-            browser.runtime
-                .sendMessage({
-                    type: 'POPUP_OPENED',
-                    timestamp: Date.now(),
-                })
-                .catch(() => {
-                    console.log('Could not send POPUP_OPENED message');
-                });
-        }
-    }, [authState, password]);
+        if (authState !== 'authenticated' || !password) return;
+        let current = true;
+        // React can replay the effect on mount. Both passes share the same request.
+        startupRefreshRef.current ??= browser.runtime
+            .sendMessage({
+                type: 'CHECK_PRS',
+                password,
+            })
+            .then((completed) => {
+                if (completed !== true)
+                    throw new Error('Background refresh did not complete');
+            })
+            .catch((error) => {
+                console.error(
+                    'Failed to request the initial PR refresh:',
+                    error
+                );
+            });
+        void (async () => {
+            try {
+                await startupRefreshRef.current;
+                if (!current) return;
+                // Storage changes own ordinary reloads. When there is no cached
+                // list, confirm the committed result before showing an empty state.
+                await (hasCachedPullRequestsRef.current
+                    ? reloadStateRef.current.inFlight
+                    : requestPullRequestReload());
+            } finally {
+                if (current) setIsStartupRefreshing(false);
+            }
+        })();
+        return () => {
+            current = false;
+        };
+    }, [authState, password, requestPullRequestReload]);
 
     useEffect(() => {
         if (
@@ -634,8 +664,9 @@ export function usePullRequests(password: string, authState: AuthState) {
         lastSuccessfulRefreshAt,
         filteredPRs,
         searchTerm,
-        isLoading,
-        isInitialLoading: !hasLoaded,
+        isLoading: isLoading || isStartupRefreshing,
+        isInitialLoading:
+            !hasLoaded || (isStartupRefreshing && pullRequests.length === 0),
         filterState,
         sortOption,
         customQuery,

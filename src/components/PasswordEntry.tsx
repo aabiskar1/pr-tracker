@@ -11,6 +11,7 @@ interface PasswordEntryProps {
     setRememberPassword: (remember: boolean) => void;
     handlePasswordEntry: (e: React.FormEvent) => void;
     passwordError: string;
+    isSubmitting: boolean;
     handleReset: () => Promise<boolean>;
 }
 
@@ -21,6 +22,7 @@ export const PasswordEntry: React.FC<PasswordEntryProps> = ({
     setRememberPassword,
     handlePasswordEntry,
     passwordError,
+    isSubmitting,
     handleReset,
 }) => {
     return (
@@ -48,6 +50,7 @@ export const PasswordEntry: React.FC<PasswordEntryProps> = ({
                     name="current-password"
                     type="password"
                     value={password}
+                    readOnly={isSubmitting}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your password"
                     className="px-4"
@@ -72,6 +75,7 @@ export const PasswordEntry: React.FC<PasswordEntryProps> = ({
                         id="rememberPassword"
                         type="checkbox"
                         checked={rememberPassword}
+                        disabled={isSubmitting}
                         onChange={(e) => setRememberPassword(e.target.checked)}
                         className="h-4 w-4 rounded border-input text-primary focus:ring-ring"
                     />
@@ -84,9 +88,15 @@ export const PasswordEntry: React.FC<PasswordEntryProps> = ({
                     </label>
                 </div>
 
-                <Button type="submit" className="w-full" aria-label="Sign In">
+                <Button
+                    type="submit"
+                    className="w-full"
+                    aria-label="Sign In"
+                    disabled={isSubmitting}
+                    aria-busy={isSubmitting || undefined}
+                >
                     <FaSignInAlt className="mr-2" />
-                    Sign In
+                    {isSubmitting ? 'Verifying password…' : 'Sign In'}
                 </Button>
             </form>
 
@@ -94,6 +104,7 @@ export const PasswordEntry: React.FC<PasswordEntryProps> = ({
                 <div
                     className="mt-4 flex items-center error-message text-sm rounded px-4 py-3"
                     role="alert"
+                    id="password-error"
                 >
                     <svg
                         className="w-5 h-5 mr-2 flex-shrink-0"
@@ -110,7 +121,7 @@ export const PasswordEntry: React.FC<PasswordEntryProps> = ({
                 </div>
             )}
 
-            <FullResetControl onConfirm={handleReset} />
+            <FullResetControl onConfirm={handleReset} disabled={isSubmitting} />
         </div>
     );
 };

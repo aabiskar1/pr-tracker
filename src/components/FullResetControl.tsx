@@ -4,10 +4,12 @@ import { Card } from './ui/card';
 
 interface FullResetControlProps {
     onConfirm: () => Promise<boolean>;
+    disabled?: boolean;
 }
 
 export const FullResetControl: React.FC<FullResetControlProps> = ({
     onConfirm,
+    disabled = false,
 }) => {
     const [isOpen, setIsOpen] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -82,7 +84,7 @@ export const FullResetControl: React.FC<FullResetControlProps> = ({
                 variant="destructive"
                 className="mt-4 w-full"
                 aria-label="Full Reset"
-                disabled={isSubmitting}
+                disabled={disabled || isSubmitting}
             >
                 Full Reset
             </Button>

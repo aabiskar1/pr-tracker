@@ -19,7 +19,7 @@ function App() {
         rememberPassword,
         setRememberPassword,
         authState,
-        isLoading: isAuthLoading,
+        isSubmitting,
         tokenError,
         passwordError,
         handleTokenSubmit,
@@ -31,6 +31,94 @@ function App() {
 
     const { theme, handleThemeChange } = useTheme();
 
+    // Update a data attribute on <html> so CSS can size the popup per-screen (helps Firefox)
+    const showLoadingScreen =
+        authState === 'initializing' ||
+        (authState === 'authenticated' && isSubmitting);
+    useEffect(() => {
+        const screen = showLoadingScreen
+            ? 'loading'
+            : authState === 'authenticated'
+              ? 'prlist'
+              : 'auth';
+        document.documentElement.setAttribute('data-screen', screen);
+    }, [showLoadingScreen, authState]);
+
+    if (authState === 'initializing') return <PopupLoading />;
+
+    if (authState === 'login-needed') {
+        return (
+            <Login
+                token={token}
+                setToken={setToken}
+                handleTokenSubmit={handleTokenSubmit}
+                tokenError={tokenError}
+                isSubmitting={isSubmitting}
+            />
+        );
+    }
+
+    if (authState === 'password-setup') {
+        return (
+            <PasswordSetup
+                password={password}
+                setPassword={setPassword}
+                confirmPassword={confirmPassword}
+                setConfirmPassword={setConfirmPassword}
+                rememberPassword={rememberPassword}
+                setRememberPassword={setRememberPassword}
+                handlePasswordSetup={handlePasswordSetup}
+                passwordError={passwordError}
+                isSubmitting={isSubmitting}
+                onBack={() => {
+                    setToken('');
+                    // We need to reset auth state in useAuth, but for now we can just reload or handle it there
+                    // Ideally useAuth should expose a reset function or setAuthState
+                    window.location.reload();
+                }}
+            />
+        );
+    }
+
+    if (authState === 'password-entry') {
+        return (
+            <PasswordEntry
+                password={password}
+                setPassword={setPassword}
+                rememberPassword={rememberPassword}
+                setRememberPassword={setRememberPassword}
+                handlePasswordEntry={handlePasswordEntry}
+                passwordError={passwordError}
+                isSubmitting={isSubmitting}
+                handleReset={handleReset}
+            />
+        );
+    }
+
+    return (
+        <AuthenticatedDashboard
+            password={password}
+            theme={theme}
+            handleThemeChange={handleThemeChange}
+            handleSignOut={handleSignOut}
+            isSigningOut={isSubmitting}
+        />
+    );
+}
+
+function AuthenticatedDashboard({
+    password,
+    theme,
+    handleThemeChange,
+    handleSignOut,
+    isSigningOut,
+}: Pick<
+    React.ComponentProps<typeof Dashboard>,
+    'theme' | 'handleThemeChange' | 'handleSignOut'
+> & {
+    password: string;
+    isSigningOut: boolean;
+}) {
     const {
         pullRequests,
         filteredPRs,
@@ -60,76 +148,9 @@ function App() {
         handleGroupingModeChange,
         handleRepositoryToggle,
         handleRepositoriesCollapsed,
-    } = usePullRequests(password, authState);
+    } = usePullRequests(password, 'authenticated');
 
-    // Update a data attribute on <html> so CSS can size the popup per-screen (helps Firefox)
-    useEffect(() => {
-        const screen = isAuthLoading
-            ? 'loading'
-            : authState === 'authenticated'
-              ? 'prlist'
-              : 'auth';
-        document.documentElement.setAttribute('data-screen', screen);
-    }, [isAuthLoading, authState]);
-
-    if (isAuthLoading) {
-        return (
-            <div className="flex items-center justify-center min-h-[400px] p-4">
-                <div className="flex flex-col items-center space-y-4">
-                    <div className="w-12 h-12 rounded-full border-4 border-primary border-t-transparent animate-spin"></div>
-                    <p className="text-muted-foreground">
-                        Loading PR Tracker...
-                    </p>
-                </div>
-            </div>
-        );
-    }
-
-    if (authState === 'login-needed') {
-        return (
-            <Login
-                token={token}
-                setToken={setToken}
-                handleTokenSubmit={handleTokenSubmit}
-                tokenError={tokenError}
-            />
-        );
-    }
-
-    if (authState === 'password-setup') {
-        return (
-            <PasswordSetup
-                password={password}
-                setPassword={setPassword}
-                confirmPassword={confirmPassword}
-                setConfirmPassword={setConfirmPassword}
-                rememberPassword={rememberPassword}
-                setRememberPassword={setRememberPassword}
-                handlePasswordSetup={handlePasswordSetup}
-                passwordError={passwordError}
-                onBack={() => {
-                    setToken('');
-                    // We need to reset auth state in useAuth, but for now we can just reload or handle it there
-                    // Ideally useAuth should expose a reset function or setAuthState
-                    window.location.reload();
-                }}
-            />
-        );
-    }
-
-    if (authState === 'password-entry') {
-        return (
-            <PasswordEntry
-                password={password}
-                setPassword={setPassword}
-                rememberPassword={rememberPassword}
-                setRememberPassword={setRememberPassword}
-                handlePasswordEntry={handlePasswordEntry}
-                passwordError={passwordError}
-                handleReset={handleReset}
-            />
-        );
-    }
+    if (isSigningOut) return <PopupLoading />;
 
     return (
         <Dashboard
@@ -165,6 +186,17 @@ function App() {
             hasCachedPullRequests={pullRequests.length > 0}
             toggleHidePR={toggleHidePR}
         />
+    );
+}
+
+function PopupLoading() {
+    return (
+        <div className="flex items-center justify-center min-h-[400px] p-4">
+            <div className="flex flex-col items-center space-y-4">
+                <div className="w-12 h-12 rounded-full border-4 border-primary border-t-transparent animate-spin"></div>
+                <p className="text-muted-foreground">Loading PR Tracker...</p>
+            </div>
+        </div>
     );
 }
 
