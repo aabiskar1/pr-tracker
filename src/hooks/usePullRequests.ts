@@ -59,6 +59,7 @@ export function usePullRequests(password: string, authState: AuthState) {
         ReadonlySet<number>
     >(() => new Set());
     const startupRefreshRef = useRef<Promise<void> | null>(null);
+    const refreshOperationRef = useRef<symbol | null>(null);
     const hasCachedPullRequestsRef = useRef(false);
     const pendingHiddenChanges = useRef(new Map<number, boolean>());
     const groupingRef = useRef(groupingPreferences);
@@ -187,19 +188,32 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const runLoadingOperation = async (
-        operation: () => Promise<void>,
+        operation: (isCurrent: () => boolean) => Promise<void>,
         userMessage: string,
         logMessage: string
     ): Promise<void> => {
+        if (
+            authState !== 'authenticated' ||
+            !password ||
+            refreshOperationRef.current
+        )
+            return;
+
+        const request = Symbol();
+        refreshOperationRef.current = request;
+        const isCurrent = () => refreshOperationRef.current === request;
         setIsLoading(true);
         setGlobalError('');
         try {
-            await operation();
+            await operation(isCurrent);
         } catch (error) {
             console.error(logMessage, error);
-            setGlobalError(userMessage);
+            if (isCurrent()) setGlobalError(userMessage);
         } finally {
-            setIsLoading(false);
+            if (isCurrent()) {
+                refreshOperationRef.current = null;
+                setIsLoading(false);
+            }
         }
     };
 
@@ -316,7 +330,8 @@ export function usePullRequests(password: string, authState: AuthState) {
     // Keep the first refresh independent of password verification and cached data hydration.
     useEffect(() => {
         if (authState !== 'authenticated' || !password) return;
-        let current = true;
+        const request = Symbol();
+        refreshOperationRef.current = request;
         // React can replay the effect on mount. Both passes share the same request.
         startupRefreshRef.current ??= browser.runtime
             .sendMessage({
@@ -336,18 +351,23 @@ export function usePullRequests(password: string, authState: AuthState) {
         void (async () => {
             try {
                 await startupRefreshRef.current;
-                if (!current) return;
+                if (refreshOperationRef.current !== request) return;
                 // Storage changes own ordinary reloads. When there is no cached
                 // list, confirm the committed result before showing an empty state.
                 await (hasCachedPullRequestsRef.current
                     ? reloadStateRef.current.inFlight
                     : requestPullRequestReload());
             } finally {
-                if (current) setIsStartupRefreshing(false);
+                if (refreshOperationRef.current === request) {
+                    refreshOperationRef.current = null;
+                    setIsStartupRefreshing(false);
+                }
             }
         })();
         return () => {
-            current = false;
+            // Retire any popup operation so a pending query write cannot start
+            // a follow-up refresh after this authenticated session unmounts.
+            refreshOperationRef.current = null;
         };
     }, [authState, password, requestPullRequestReload]);
 
@@ -572,18 +592,16 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const handleSaveCustomQuery = async () => {
-        setCustomQuery(customQueryInput);
-        setIsCustomQueryActive(true);
-
         await runLoadingOperation(
-            async () => {
-                if (password && authState === 'authenticated') {
-                    await persistAppDataMutation({
-                        kind: 'set-custom-query',
-                        customQuery: customQueryInput,
-                    });
-                }
-                await requestPullRequestRefresh(customQueryInput);
+            async (isCurrent) => {
+                setCustomQuery(customQueryInput);
+                setIsCustomQueryActive(true);
+                await persistAppDataMutation({
+                    kind: 'set-custom-query',
+                    customQuery: customQueryInput,
+                });
+                if (isCurrent())
+                    await requestPullRequestRefresh(customQueryInput);
             },
             QUERY_COMMUNICATION_ERROR,
             'Failed to update the custom query:'
@@ -591,19 +609,16 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const handleResetCustomQuery = async () => {
-        setCustomQuery('');
-        setCustomQueryInput('');
-        setIsCustomQueryActive(false);
-
         await runLoadingOperation(
-            async () => {
-                if (password && authState === 'authenticated') {
-                    await persistAppDataMutation({
-                        kind: 'set-custom-query',
-                        customQuery: null,
-                    });
-                }
-                await requestPullRequestRefresh(null);
+            async (isCurrent) => {
+                setCustomQuery('');
+                setCustomQueryInput('');
+                setIsCustomQueryActive(false);
+                await persistAppDataMutation({
+                    kind: 'set-custom-query',
+                    customQuery: null,
+                });
+                if (isCurrent()) await requestPullRequestRefresh(null);
             },
             QUERY_COMMUNICATION_ERROR,
             'Failed to reset the custom query:'
@@ -687,6 +702,7 @@ export function usePullRequests(password: string, authState: AuthState) {
         filteredPRs,
         searchTerm,
         isLoading: isLoading || isStartupRefreshing,
+        isHydrating: !hasLoaded,
         isInitialLoading:
             !hasLoaded || (isStartupRefreshing && pullRequests.length === 0),
         filterState,

@@ -125,6 +125,7 @@ function AuthenticatedDashboard({
         lastSuccessfulRefreshAt,
         searchTerm,
         isLoading: isPRLoading,
+        isHydrating,
         isInitialLoading,
         filterState,
         sortOption,
@@ -166,7 +167,8 @@ function AuthenticatedDashboard({
             notificationsEnabled={notificationsEnabled}
             handleToggleNotifications={handleToggleNotifications}
             isInitialLoading={isInitialLoading}
-            isLoading={isPRLoading && !isInitialLoading}
+            isHydrating={isHydrating}
+            isLoading={isPRLoading}
             refreshPullRequests={refreshPullRequests}
             lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
             handleSignOut={handleSignOut}

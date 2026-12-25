@@ -25,6 +25,7 @@ type FilterBarProps = {
     handleResetCustomQuery: () => void;
     isCustomQueryActive: boolean;
     customQuery: string;
+    isRefreshBusy: boolean;
 };
 
 export type SortOption = 'newest' | 'oldest' | 'urgent' | 'most-stale';
@@ -45,6 +46,7 @@ export function FilterBar({
     handleResetCustomQuery,
     isCustomQueryActive,
     customQuery,
+    isRefreshBusy,
 }: FilterBarProps) {
     const handleFilterChange = (
         key: keyof FilterState,
@@ -362,6 +364,7 @@ export function FilterBar({
                         className="min-w-[48px]"
                         onClick={handleSaveCustomQuery}
                         disabled={
+                            isRefreshBusy ||
                             !customQueryInput.trim() ||
                             customQueryInput === customQuery
                         }
@@ -375,6 +378,7 @@ export function FilterBar({
                             size="sm"
                             className="min-w-[48px]"
                             onClick={handleResetCustomQuery}
+                            disabled={isRefreshBusy}
                             aria-label="Reset to default search"
                         >
                             Reset

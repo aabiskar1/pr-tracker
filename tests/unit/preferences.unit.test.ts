@@ -620,6 +620,93 @@ describe('usePullRequests preference persistence', () => {
     });
 
     it.each([
+        'refreshPullRequests',
+        'handleSaveCustomQuery',
+        'handleResetCustomQuery',
+    ] as const)(
+        'blocks synchronous duplicate and competing submissions while %s owns the request',
+        async (action) => {
+            const completion = deferred<boolean>();
+            vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+                completion.promise
+            );
+            const preferences = renderPreferences({
+                5: 'is:pr org:acme',
+                6: 'is:pr org:octo',
+                7: true,
+            });
+            const first = preferences[action]();
+            await Promise.all([
+                preferences.refreshPullRequests(),
+                preferences.handleSaveCustomQuery(),
+                preferences.handleResetCustomQuery(),
+            ]);
+            expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(1);
+            expect(hookHarness.setters[2].mock.calls).toEqual([[true]]);
+            expect(hookHarness.setters[5].mock.calls).toEqual(
+                action === 'handleSaveCustomQuery'
+                    ? [['is:pr org:octo']]
+                    : action === 'handleResetCustomQuery'
+                      ? [['']]
+                      : []
+            );
+            completion.resolve(true);
+            await first;
+            expect(hookHarness.setters[2].mock.calls).toEqual([
+                [true],
+                [false],
+            ]);
+        }
+    );
+
+    it('blocks submissions during startup and retires a pending query write on session teardown', async () => {
+        const startup = deferred<boolean>();
+        const write = deferred<boolean>();
+        vi.mocked(browser.runtime.sendMessage)
+            .mockReturnValueOnce(startup.promise)
+            .mockReturnValueOnce(write.promise);
+        const preferences = renderPreferences({ 6: 'is:pr org:octo' });
+        const retireSession = hookHarness.effects[4]() as () => void;
+
+        await Promise.all([
+            preferences.refreshPullRequests(),
+            preferences.handleSaveCustomQuery(),
+            preferences.handleResetCustomQuery(),
+        ]);
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
+            type: 'CHECK_PRS',
+            password: PASSWORD,
+        });
+        expect(hookHarness.setters[5]).not.toHaveBeenCalled();
+
+        startup.resolve(false);
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[13]).toHaveBeenCalledWith(false)
+        );
+        const save = preferences.handleSaveCustomQuery();
+        expect(browser.runtime.sendMessage).toHaveBeenLastCalledWith({
+            type: 'UPDATE_APP_DATA',
+            mutation: {
+                kind: 'set-custom-query',
+                customQuery: 'is:pr org:octo',
+            },
+        });
+        retireSession();
+        write.resolve(true);
+        await save;
+        expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(2);
+
+        const nextSession = renderPreferences();
+        await nextSession.refreshPullRequests();
+        expect(browser.runtime.sendMessage).toHaveBeenLastCalledWith({
+            type: 'CHECK_PRS',
+            password: PASSWORD,
+            manual: true,
+        });
+        expect(hookHarness.setters[2].mock.calls).toEqual([[true], [false]]);
+    });
+
+    it.each([
         'GitHub rate limited until 09:10. Showing cached pull requests.',
         'GitHub data could not be refreshed completely. Your cached pull requests were preserved.',
     ])(

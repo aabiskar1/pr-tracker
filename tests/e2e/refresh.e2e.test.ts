@@ -2,9 +2,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Page } from 'puppeteer';
 import {
     installGitHubApiMock,
+    openCleanPopup,
     openSeededPopup,
     readAppData,
     resetManualRefreshThrottle,
+    seedEncryptedState,
     waitForDashboard,
     waitForText,
     writeAppData,
@@ -13,9 +15,29 @@ import {
 import { appData, POPULATED_PRS, REFRESHED_PRS } from './fixtures.js';
 
 const refreshButton = '[aria-label="Refresh Pull Requests"]';
+const saveQuery = '[aria-label="Save custom search query"]';
+const resetQuery = '[aria-label="Reset to default search"]';
+const queryInput = '[aria-label="Custom GitHub search query"]';
 const searchInput = '[aria-label="Search Pull Requests"]';
 const refreshSweep = '.pr-refresh-sweep';
 const emptyMessage = 'No pull requests found';
+const savedQuery = 'is:open is:pr org:acme';
+const nextQuery = 'is:open is:pr org:octo';
+const dataWithQuery = () => {
+    const data = appData(POPULATED_PRS);
+    return {
+        ...data,
+        preferences: { ...data.preferences, customQuery: savedQuery },
+    };
+};
+
+async function setQueryInput(page: Page, value: string) {
+    await page.focus(queryInput);
+    await page.$eval(queryInput, (input) =>
+        (input as HTMLInputElement).select()
+    );
+    await page.type(queryInput, value);
+}
 
 describe('manual refresh journey', () => {
     let github: GitHubMock;
@@ -50,6 +72,7 @@ describe('manual refresh journey', () => {
             await page.click(refreshButton);
             await pause.reached;
             await page.waitForSelector(`${refreshButton}[aria-busy="true"]`);
+            expect(await page.$(`${refreshButton}:disabled`)).not.toBeNull();
             expect(await page.$('.pr-loading')).toBeNull();
             await waitForText(page, 'li', POPULATED_PRS[0].title);
             expect(await page.$('.refresh-in-progress')).not.toBeNull();
@@ -115,6 +138,92 @@ describe('manual refresh journey', () => {
         expect(stored.pullRequests.map((pr) => pr.title)).toEqual([
             'Deterministic refresh result',
         ]);
+    });
+
+    it('locks conflicting controls during startup without blocking cached PRs or local controls', async () => {
+        const page = await openCleanPopup();
+        pages.push(page);
+        github.setScenario({ pullRequests: POPULATED_PRS });
+        await seedEncryptedState(page, { data: dataWithQuery() });
+        const pause = github.pauseNextUserRequest();
+        try {
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await pause.reached;
+            await waitForText(page, 'li', POPULATED_PRS[0].title);
+            await setQueryInput(page, nextQuery);
+            for (const control of [refreshButton, saveQuery, resetQuery])
+                expect(await page.$(`${control}:disabled`)).not.toBeNull();
+
+            // Search, filters and sort still operate on the cached cards.
+            await page.type(searchInput, 'authentication flow');
+            await page.waitForFunction(
+                () => document.querySelectorAll('.pr-card-link').length === 1
+            );
+            expect(
+                await page.select('[aria-label="Sort pull requests"]', 'oldest')
+            ).toEqual(['oldest']);
+            await page.click('[aria-label="Show Ready"]');
+            await waitForText(page, 'p', emptyMessage);
+            await page.click('[aria-label="Show Ready"]');
+            await waitForText(page, 'li', POPULATED_PRS[0].title);
+            expect((await readAppData(page)).preferences?.customQuery).toBe(
+                savedQuery
+            );
+        } finally {
+            pause.release();
+        }
+        await waitForDashboard(page);
+        await setQueryInput(page, nextQuery);
+        for (const control of [refreshButton, saveQuery, resetQuery])
+            expect(await page.$(`${control}:enabled`)).not.toBeNull();
+    });
+
+    it('blocks conflicting controls during query save and reset, and releases them after an API failure', async () => {
+        const page = await openSeededPopup(github, { data: dataWithQuery() });
+        pages.push(page);
+        github.setScenario({ pullRequests: POPULATED_PRS, searchStatus: 503 });
+        await setQueryInput(page, nextQuery);
+        const save = github.pauseNextUserRequest();
+        try {
+            await page.click(saveQuery);
+            await save.reached;
+            await page.waitForSelector(
+                `${refreshButton}:disabled[aria-busy="true"]`
+            );
+            await setQueryInput(page, 'is:open is:pr org:another');
+            expect(await page.$(`${saveQuery}:disabled`)).not.toBeNull();
+            expect(await page.$(`${resetQuery}:disabled`)).not.toBeNull();
+            expect((await readAppData(page)).preferences?.customQuery).toBe(
+                nextQuery
+            );
+            await waitForText(page, 'li', POPULATED_PRS[0].title);
+        } finally {
+            save.release();
+        }
+        await waitForText(page, '[role="alert"]', '503');
+        await waitForDashboard(page);
+        expect(await page.$(`${resetQuery}:enabled`)).not.toBeNull();
+
+        github.setScenario({ pullRequests: POPULATED_PRS });
+        await resetManualRefreshThrottle();
+        const reset = github.pauseNextUserRequest();
+        try {
+            await page.click(resetQuery);
+            await reset.reached;
+            await page.waitForSelector(
+                `${refreshButton}:disabled[aria-busy="true"]`
+            );
+            await setQueryInput(page, savedQuery);
+            expect(await page.$(`${saveQuery}:disabled`)).not.toBeNull();
+            expect(
+                (await readAppData(page)).preferences?.customQuery
+            ).toBeUndefined();
+        } finally {
+            reset.release();
+        }
+        await waitForDashboard(page);
+        expect(await page.$(`${refreshButton}:enabled`)).not.toBeNull();
+        expect(await page.$(`${saveQuery}:enabled`)).not.toBeNull();
     });
 
     it.each([200, 503])(

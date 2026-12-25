@@ -27,6 +27,7 @@ interface DashboardProps {
     handleToggleNotifications: () => void;
     isLoading: boolean;
     isInitialLoading?: boolean;
+    isHydrating?: boolean;
     refreshPullRequests: () => void;
     lastSuccessfulRefreshAt?: string;
     handleSignOut: () => void;
@@ -62,6 +63,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     handleToggleNotifications,
     isLoading,
     isInitialLoading = false,
+    isHydrating = isInitialLoading,
     refreshPullRequests,
     lastSuccessfulRefreshAt,
     handleSignOut,
@@ -88,6 +90,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     handleRepositoriesCollapsed,
 }) => {
     const hasResults = !isInitialLoading && filteredPRs.length > 0;
+    const isRefreshing = isLoading && !isInitialLoading;
     const showSkeletons =
         isInitialLoading ||
         (isLoading && (pullRequests ?? filteredPRs).length === 0);
@@ -201,7 +204,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             )}
             <header
                 className="popup-header mb-4 flex flex-nowrap items-center justify-between gap-3"
-                inert={isInitialLoading}
+                inert={isHydrating}
             >
                 <div className="flex shrink-0 items-center gap-2">
                     <img
@@ -254,10 +257,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         size="sm"
                         aria-label="Refresh Pull Requests"
                         aria-busy={isLoading || undefined}
+                        disabled={isLoading}
                     >
                         <FaSync
                             aria-hidden="true"
-                            className={isLoading ? 'refresh-in-progress' : ''}
+                            className={
+                                isRefreshing ? 'refresh-in-progress' : ''
+                            }
                         />
                         Refresh
                     </Button>
@@ -278,7 +284,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </Button>
                 </div>
             </header>
-            <div className="mb-4" inert={isInitialLoading}>
+            <div className="mb-4" inert={isHydrating}>
                 <FilterBar
                     filters={filterState}
                     onFilterChange={handleFilterChange}
@@ -291,14 +297,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     handleResetCustomQuery={handleResetCustomQuery}
                     isCustomQueryActive={isCustomQueryActive}
                     customQuery={customQuery}
+                    isRefreshBusy={isLoading}
                 />
             </div>
 
             {/* Search PRs input */}
-            <div
-                className="relative mb-2 leading-none"
-                inert={isInitialLoading}
-            >
+            <div className="relative mb-2 leading-none" inert={isHydrating}>
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                     <FaSearch className="text-muted-foreground" />
                 </div>
@@ -315,8 +319,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </div>
 
             <div
-                inert={isInitialLoading}
-                className={isInitialLoading ? 'invisible' : undefined}
+                inert={isHydrating}
+                className={isHydrating ? 'invisible' : undefined}
             >
                 <GroupingControls
                     mode={groupingPreferences.mode}
@@ -329,7 +333,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 />
             </div>
             <div ref={results} className="relative">
-                {isLoading && hasResults && (
+                {isRefreshing && hasResults && (
                     <div className="pr-refresh-sweep" aria-hidden="true" />
                 )}
                 {showSkeletons ? (
