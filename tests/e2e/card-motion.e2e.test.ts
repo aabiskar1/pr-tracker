@@ -212,7 +212,15 @@ describe('PR arrival and visibility motion', () => {
                 .toBe(true);
             expect(
                 await page.$eval(selector, (element) => {
-                    const animation = element.getAnimations()[0];
+                    const animation = element
+                        .getAnimations()
+                        .find(
+                            (item) =>
+                                (item as CSSAnimation).animationName ===
+                                'pr-card-out'
+                        );
+                    if (!animation)
+                        throw new Error('Card exit animation missing');
                     const effect = animation.effect as KeyframeEffect;
                     return {
                         pointerEvents: getComputedStyle(element).pointerEvents,
