@@ -126,12 +126,18 @@ describe('PR arrival and visibility motion', () => {
         );
         await page.waitForSelector(card(draft.id), { hidden: true });
         await page.locator(draftsFilter).click();
+        // The fixture rewrite must preserve both independently queued choices.
         await expect
-            .poll(
-                async () =>
-                    (await readAppData(page)).preferences?.filters?.showDrafts
-            )
-            .toBe(false);
+            .poll(async () => (await readAppData(page)).preferences, {
+                timeout: 5000,
+            })
+            .toMatchObject({
+                filters: { showDrafts: false },
+                grouping: {
+                    mode: 'repository',
+                    collapsedRepositories: [`acme/${draft.repository.name}`],
+                },
+            });
         await observeMotion(page);
 
         const cached = await readAppData(page);
@@ -145,11 +151,7 @@ describe('PR arrival and visibility motion', () => {
         });
         await expect.poll(() => arrivals(page)).toBe('811,');
         const collapsedToggle = `${group(draft.repository.name)} button[aria-expanded="false"]`;
-        await page.waitForSelector(collapsedToggle);
-        // Activate the group without relying on pointer coordinates while its
-        // neighbouring card is animating.
-        await page.focus(collapsedToggle);
-        await page.keyboard.press('Enter');
+        await page.locator(collapsedToggle).click();
         await page.waitForSelector(card(collapsedPr.id));
         await page.locator(draftsFilter).click();
         await page.waitForSelector(card(filteredPr.id));
