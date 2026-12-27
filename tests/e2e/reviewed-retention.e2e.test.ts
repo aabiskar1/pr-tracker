@@ -59,6 +59,8 @@ const count = (page: Page, expected: number) =>
         expected
     );
 const refresh = async (page: Page) => {
+    // Cached cards can render before the startup refresh releases the button.
+    await waitForDashboard(page);
     await resetManualRefreshThrottle();
     await page.click('[aria-label="Refresh Pull Requests"]');
     await waitForDashboard(page);

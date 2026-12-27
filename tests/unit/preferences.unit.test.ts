@@ -841,6 +841,37 @@ describe('usePullRequests preference persistence', () => {
         });
     });
 
+    it('keeps changed filters applied while an older snapshot finishes loading', async () => {
+        const staleLoad = deferred<AppData>();
+        const write = deferred<boolean>();
+        const nextFilters = { ...DEFAULT_FILTERS, showDrafts: false };
+        vi.mocked(decryptAppData)
+            .mockReturnValueOnce(staleLoad.promise)
+            .mockResolvedValue(appData({ filters: nextFilters }));
+        vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+            write.promise
+        );
+        const preferences = renderPreferences();
+        const { storageListener } = activateReloadListeners();
+
+        storageListener(encryptedAppDataChange(1));
+        const applying = preferences.handleFilterChange(nextFilters);
+        staleLoad.resolve(appData({ filters: DEFAULT_FILTERS }));
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[0]).toHaveBeenCalledOnce()
+        );
+        expect(hookHarness.setters[3]).toHaveBeenCalledExactlyOnceWith(
+            nextFilters
+        );
+
+        write.resolve(true);
+        await applying;
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[0]).toHaveBeenCalledTimes(2)
+        );
+        expect(hookHarness.setters[3]).toHaveBeenLastCalledWith(nextFilters);
+    });
+
     it('applies two sequential committed storage changes', async () => {
         const firstData = {
             ...appData(),

@@ -18,6 +18,7 @@ const card = (id: number) => `[data-pr-id="${id}"]`;
 const group = (repository: string) =>
     `[data-repository-group="acme/${repository}"]`;
 const search = '[aria-label="Search Pull Requests"]';
+const draftsFilter = 'label:has([aria-label="Show Drafts"])';
 
 const discovery = (source: PullRequest, id: number): PullRequest => ({
     ...source,
@@ -124,7 +125,7 @@ describe('PR arrival and visibility motion', () => {
             `${group(draft.repository.name)} button[aria-expanded]`
         );
         await page.waitForSelector(card(draft.id), { hidden: true });
-        await page.click('[aria-label="Show Drafts"]');
+        await page.locator(draftsFilter).click();
         await expect
             .poll(
                 async () =>
@@ -143,11 +144,14 @@ describe('PR arrival and visibility motion', () => {
             lastSuccessfulRefreshAt: '2026-12-25T12:00:01.000Z',
         });
         await expect.poll(() => arrivals(page)).toBe('811,');
-        await page.click(
-            `${group(draft.repository.name)} button[aria-expanded]`
-        );
+        const collapsedToggle = `${group(draft.repository.name)} button[aria-expanded="false"]`;
+        await page.waitForSelector(collapsedToggle);
+        // Activate the group without relying on pointer coordinates while its
+        // neighbouring card is animating.
+        await page.focus(collapsedToggle);
+        await page.keyboard.press('Enter');
         await page.waitForSelector(card(collapsedPr.id));
-        await page.click('[aria-label="Show Drafts"]');
+        await page.locator(draftsFilter).click();
         await page.waitForSelector(card(filteredPr.id));
         await settleFrames(page);
         expect(await arrivals(page)).toBe('811,');
