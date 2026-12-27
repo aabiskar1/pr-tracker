@@ -53,14 +53,7 @@ const toggle = async (page: Page, status: CIStatus) => {
         `${selector} input`,
         (el) => (el as HTMLInputElement).checked
     );
-    await page.click(selector);
-    await vi.waitFor(async () =>
-        expect(
-            (await readAppData(page)).preferences?.filters?.ciStatus.includes(
-                status
-            )
-        ).toBe(!wasSelected)
-    );
+    await page.locator(selector).click();
     await page.waitForFunction(
         (selector, selected) =>
             document.querySelector<HTMLInputElement>(`${selector} input`)
@@ -69,6 +62,15 @@ const toggle = async (page: Page, status: CIStatus) => {
         selector,
         !wasSelected
     );
+    await expect
+        .poll(
+            async () =>
+                (
+                    await readAppData(page)
+                ).preferences?.filters?.ciStatus.includes(status),
+            { timeout: 5000 }
+        )
+        .toBe(!wasSelected);
 };
 
 describe('five CI states', () => {

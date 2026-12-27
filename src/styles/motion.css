@@ -224,8 +224,7 @@ input:focus-visible + .popup-filter-check {
 
 .theme-toggle-switch .toggle-track,
 .pr-card-link [data-ci-status],
-.pr-card-link [data-review-status],
-.filter-bar-container [data-slot='badge'][data-selected] {
+.pr-card-link [data-review-status] {
     transition:
         background-color var(--motion-standard) var(--motion-ease-out),
         color var(--motion-standard) var(--motion-ease-out),
@@ -233,6 +232,8 @@ input:focus-visible + .popup-filter-check {
 }
 
 .screen-prlist .filter-bar-container [data-slot='badge'][data-selected] {
+    /* Switch text and fill together to preserve contrast during selection. */
+    transition: box-shadow var(--motion-standard) var(--motion-ease-out);
     /* An inset border keeps selected and deselected chips the same size. */
     border: 0;
     line-height: 16px;

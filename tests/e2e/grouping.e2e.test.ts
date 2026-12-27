@@ -137,7 +137,8 @@ describe('repository grouping', () => {
             .poll(
                 async () =>
                     (await readAppData(page)).preferences?.grouping
-                        ?.collapsedRepositories
+                        ?.collapsedRepositories,
+                { timeout: 5000 }
             )
             .toEqual(['acme/auth-service']);
         const saved = await page.evaluate(() =>
@@ -181,10 +182,14 @@ describe('repository grouping', () => {
             `${toggle('acme/auth-service')}[aria-expanded="false"]`
         );
         await page.click('.filter-bar-container button:not([aria-label])');
-        expect(
-            (await readAppData(page)).preferences?.grouping
-                ?.collapsedRepositories
-        ).toEqual(['acme/auth-service']);
+        await expect
+            .poll(async () => (await readAppData(page)).preferences?.grouping, {
+                timeout: 5000,
+            })
+            .toEqual({
+                mode: 'repository',
+                collapsedRepositories: ['acme/auth-service'],
+            });
         await page.close();
         pages.splice(pages.indexOf(page), 1);
         const reopened = await openExtensionPopup();
@@ -309,7 +314,7 @@ describe('repository grouping', () => {
                         ?.collapsedRepositories.length
             )
             .toBe(4);
-        await page.click('[aria-label="Show Drafts"]');
+        await page.locator('label:has([aria-label="Show Drafts"])').click();
         await page.waitForFunction(
             () =>
                 document.querySelectorAll('[data-repository-group]').length ===

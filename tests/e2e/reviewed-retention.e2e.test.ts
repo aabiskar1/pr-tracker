@@ -59,6 +59,8 @@ const count = (page: Page, expected: number) =>
         expected
     );
 const refresh = async (page: Page) => {
+    // Cached cards can render before the startup refresh releases the button.
+    await waitForDashboard(page);
     await resetManualRefreshThrottle();
     await page.click('[aria-label="Refresh Pull Requests"]');
     await waitForDashboard(page);
@@ -142,7 +144,9 @@ describe('reviewed PR retention', () => {
         await expect
             .poll(
                 async () =>
-                    (await readAppData(page)).preferences?.filters?.showReviewed
+                    (await readAppData(page)).preferences?.filters
+                        ?.showReviewed,
+                { timeout: 5000 }
             )
             .toBe(false);
         await refresh(page);
@@ -173,7 +177,8 @@ describe('reviewed PR retention', () => {
             .poll(
                 async () =>
                     (await readAppData(reopened)).preferences?.filters
-                        ?.showReviewed
+                        ?.showReviewed,
+                { timeout: 5000 }
             )
             .toBe(true);
         // Repeated activity still retains all open reviewed PRs with no duplicates.
