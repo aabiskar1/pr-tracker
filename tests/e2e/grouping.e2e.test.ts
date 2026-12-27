@@ -137,7 +137,8 @@ describe('repository grouping', () => {
             .poll(
                 async () =>
                     (await readAppData(page)).preferences?.grouping
-                        ?.collapsedRepositories
+                        ?.collapsedRepositories,
+                { timeout: 5000 }
             )
             .toEqual(['acme/auth-service']);
         const saved = await page.evaluate(() =>
@@ -182,7 +183,9 @@ describe('repository grouping', () => {
         );
         await page.click('.filter-bar-container button:not([aria-label])');
         await expect
-            .poll(async () => (await readAppData(page)).preferences?.grouping)
+            .poll(async () => (await readAppData(page)).preferences?.grouping, {
+                timeout: 5000,
+            })
             .toEqual({
                 mode: 'repository',
                 collapsedRepositories: ['acme/auth-service'],
