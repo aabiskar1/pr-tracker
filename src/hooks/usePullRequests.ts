@@ -60,6 +60,7 @@ export function usePullRequests(password: string, authState: AuthState) {
     >(() => new Set());
     const startupRefreshRef = useRef<Promise<void> | null>(null);
     const refreshOperationRef = useRef<symbol | null>(null);
+    const filterWritesRef = useRef({ revision: 0, pending: 0 });
     const hasCachedPullRequestsRef = useRef(false);
     const pendingHiddenChanges = useRef(new Map<number, boolean>());
     const groupingRef = useRef(groupingPreferences);
@@ -94,6 +95,8 @@ export function usePullRequests(password: string, authState: AuthState) {
         try {
             if (password && authState === 'authenticated') {
                 const groupingRevision = groupingRevisionRef.current;
+                const filterWrites = filterWritesRef.current;
+                const filterRevision = filterWrites.revision;
                 const appData = await decryptAppData<AppData>(password);
                 if (
                     groupingRevision === groupingRevisionRef.current &&
@@ -149,7 +152,11 @@ export function usePullRequests(password: string, authState: AuthState) {
                             );
                             setIsCustomQueryActive(true);
                         }
-                        if (appData.preferences.filters) {
+                        if (
+                            appData.preferences.filters &&
+                            filterWrites.pending === 0 &&
+                            filterWrites.revision === filterRevision
+                        ) {
                             setFilterState(
                                 migrateCIFilters({
                                     ...DEFAULT_FILTERS,
@@ -541,18 +548,24 @@ export function usePullRequests(password: string, authState: AuthState) {
 
     const handleFilterChange = async (filters: FilterState) => {
         setFilterState(filters);
-        if (password && authState === 'authenticated') {
-            try {
-                await persistAppDataMutation({
-                    kind: 'set-filters',
-                    filters,
-                });
-            } catch (error) {
-                console.error(
-                    'Failed to update filters in encrypted storage:',
-                    error
-                );
-            }
+        if (!password || authState !== 'authenticated') return;
+
+        // An older storage read must not undo an optimistic filter change.
+        const writes = filterWritesRef.current;
+        writes.revision++;
+        writes.pending++;
+        try {
+            await persistAppDataMutation({ kind: 'set-filters', filters });
+        } catch (error) {
+            console.error(
+                'Failed to update filters in encrypted storage:',
+                error
+            );
+        } finally {
+            writes.revision++;
+            writes.pending--;
+            if (writes.pending === 0)
+                void requestPullRequestReloadRef.current?.();
         }
     };
 
@@ -570,22 +583,7 @@ export function usePullRequests(password: string, authState: AuthState) {
         }
     };
 
-    const handleResetFilters = async () => {
-        setFilterState(DEFAULT_FILTERS);
-        if (password && authState === 'authenticated') {
-            try {
-                await persistAppDataMutation({
-                    kind: 'set-filters',
-                    filters: DEFAULT_FILTERS,
-                });
-            } catch (error) {
-                console.error(
-                    'Failed to update filters in encrypted storage:',
-                    error
-                );
-            }
-        }
-    };
+    const handleResetFilters = () => handleFilterChange(DEFAULT_FILTERS);
 
     const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
         setSearchTerm(e.target.value);

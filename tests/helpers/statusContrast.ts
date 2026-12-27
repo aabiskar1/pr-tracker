@@ -81,6 +81,13 @@ export function measureStatusContrast(doc: Document = document) {
                     : [computed.color];
             }),
             background: style.backgroundColor,
+            transitionProperties: element.matches(
+                '.filter-bar-container [data-slot="badge"][data-selected]'
+            )
+                ? style.transitionProperty
+                      .split(', ')
+                      .map((property) => property.trim())
+                : [],
             contrast: contrast(blend(rgb(style.color), bg), bg),
             icons,
         };
@@ -112,6 +119,14 @@ export function assertStatusContrast(
     if (audit.rows.length < 20)
         throw new Error(`Incomplete status fixture: ${audit.rows.length} rows`);
     for (const row of audit.rows) {
+        if (
+            row.transitionProperties.some(
+                (property) => property !== 'box-shadow' && property !== 'none'
+            )
+        )
+            throw new Error(
+                `Status filters must change text and fill together: ${JSON.stringify(row)}`
+            );
         const pending = row.state === 'pending' && row.selected !== 'false';
         if (pending) {
             if (
