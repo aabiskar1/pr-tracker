@@ -65,6 +65,8 @@ export type AppData = {
     pullRequests: PullRequest[];
     lastUpdated: string;
     lastSuccessfulRefreshAt?: string;
+    // Present only while the saved query differs from the last complete snapshot.
+    snapshotQuery?: string | null;
     preferences?: AppPreferences;
     oldPullRequests?: PullRequest[];
     pendingNotificationPullRequestIds?: number[];
@@ -101,7 +103,6 @@ export type AppDataMutation =
     | { kind: 'set-filters'; filters: FilterState }
     | { kind: 'set-sort'; sort: SortOption }
     | { kind: 'set-notifications-enabled'; enabled: boolean }
-    | { kind: 'set-custom-query'; customQuery: string | null }
     | { kind: 'set-hidden'; id: number; hidden: boolean };
 
 export type ThemePreference = 'light' | 'dark' | 'auto';

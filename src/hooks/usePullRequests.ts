@@ -58,6 +58,8 @@ export function usePullRequests(password: string, authState: AuthState) {
     const [pendingHiddenIds, setPendingHiddenIds] = useState<
         ReadonlySet<number>
     >(() => new Set());
+    const [previousQueryResults, setPreviousQueryResults] = useState(false);
+    const loadedQuery = useRef<string | undefined>(undefined);
     const startupRefreshRef = useRef<Promise<void> | null>(null);
     const refreshOperationRef = useRef<symbol | null>(null);
     const filterWritesRef = useRef({ revision: 0, pending: 0 });
@@ -132,6 +134,21 @@ export function usePullRequests(password: string, authState: AuthState) {
                             hiddenSet.has(pr.id),
                     }));
 
+                    if (
+                        groupingSessionRef.current.password !== password ||
+                        groupingSessionRef.current.authState !== authState
+                    )
+                        return;
+                    const query = appData.preferences?.customQuery ?? '';
+                    if (loadedQuery.current !== query) {
+                        loadedQuery.current = query;
+                        setCustomQuery(query);
+                        setCustomQueryInput(query);
+                        setIsCustomQueryActive(Boolean(query));
+                    }
+                    setPreviousQueryResults(
+                        appData.snapshotQuery !== undefined
+                    );
                     setPullRequests(mergedPRs);
                     hasCachedPullRequestsRef.current = mergedPRs.length > 0;
 
@@ -145,13 +162,7 @@ export function usePullRequests(password: string, authState: AuthState) {
                                 appData.preferences.notificationsEnabled
                             );
                         }
-                        if (appData.preferences.customQuery) {
-                            setCustomQuery(appData.preferences.customQuery);
-                            setCustomQueryInput(
-                                appData.preferences.customQuery
-                            );
-                            setIsCustomQueryActive(true);
-                        }
+
                         if (
                             appData.preferences.filters &&
                             filterWrites.pending === 0 &&
@@ -173,7 +184,11 @@ export function usePullRequests(password: string, authState: AuthState) {
                         }
                     }
                 }
-                setLastSuccessfulRefreshAt(appData?.lastSuccessfulRefreshAt);
+                setLastSuccessfulRefreshAt(
+                    appData?.snapshotQuery === undefined
+                        ? appData?.lastSuccessfulRefreshAt
+                        : undefined
+                );
             }
         } catch (error) {
             console.error('Error loading pull requests:', error);
@@ -195,7 +210,7 @@ export function usePullRequests(password: string, authState: AuthState) {
     };
 
     const runLoadingOperation = async (
-        operation: (isCurrent: () => boolean) => Promise<void>,
+        operation: () => Promise<void>,
         userMessage: string,
         logMessage: string
     ): Promise<void> => {
@@ -212,7 +227,7 @@ export function usePullRequests(password: string, authState: AuthState) {
         setIsLoading(true);
         setGlobalError('');
         try {
-            await operation(isCurrent);
+            await operation();
         } catch (error) {
             console.error(logMessage, error);
             if (isCurrent()) setGlobalError(userMessage);
@@ -372,9 +387,8 @@ export function usePullRequests(password: string, authState: AuthState) {
             }
         })();
         return () => {
-            // Retire any popup operation so a pending query write cannot start
-            // a follow-up refresh after this authenticated session unmounts.
             refreshOperationRef.current = null;
+            loadedQuery.current = undefined;
         };
     }, [authState, password, requestPullRequestReload]);
 
@@ -591,16 +605,7 @@ export function usePullRequests(password: string, authState: AuthState) {
 
     const handleSaveCustomQuery = async () => {
         await runLoadingOperation(
-            async (isCurrent) => {
-                setCustomQuery(customQueryInput);
-                setIsCustomQueryActive(true);
-                await persistAppDataMutation({
-                    kind: 'set-custom-query',
-                    customQuery: customQueryInput,
-                });
-                if (isCurrent())
-                    await requestPullRequestRefresh(customQueryInput);
-            },
+            () => requestPullRequestRefresh(customQueryInput),
             QUERY_COMMUNICATION_ERROR,
             'Failed to update the custom query:'
         );
@@ -608,16 +613,7 @@ export function usePullRequests(password: string, authState: AuthState) {
 
     const handleResetCustomQuery = async () => {
         await runLoadingOperation(
-            async (isCurrent) => {
-                setCustomQuery('');
-                setCustomQueryInput('');
-                setIsCustomQueryActive(false);
-                await persistAppDataMutation({
-                    kind: 'set-custom-query',
-                    customQuery: null,
-                });
-                if (isCurrent()) await requestPullRequestRefresh(null);
-            },
+            () => requestPullRequestRefresh(null),
             QUERY_COMMUNICATION_ERROR,
             'Failed to reset the custom query:'
         );
@@ -697,6 +693,7 @@ export function usePullRequests(password: string, authState: AuthState) {
         handleRepositoriesCollapsed,
         pullRequests,
         lastSuccessfulRefreshAt,
+        previousQueryResults,
         filteredPRs,
         searchTerm,
         isLoading: isLoading || isStartupRefreshing,

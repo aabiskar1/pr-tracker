@@ -75,6 +75,39 @@ Behavioural fixtures contain no `Math.random()`, uncontrolled fixture time,
 live GitHub data, or arbitrary test delays. Screenshot demo fixtures remain
 separate and may vary because they are not regression assertions.
 
+## Refresh coordination and request counts
+
+The manager tests pause network and encryption work during automatic checks,
+custom saves, resets, rapid changes and session teardown. They check sharing,
+throttles, concurrent preferences and publication guards. The popup tests
+exercise the single save/refresh message and storage-driven selection.
+The Chrome refresh journey saves a query during a paused background request.
+Another journey interrupts 100 PRs on review retrieval, checks the encrypted
+app data and detail cache byte for byte, verifies the badge, changes query
+under cooldown and reloads the popup. It expires the stored deadline in the
+fixture and verifies a complete recovery.
+
+`tests/unit/refresh-budget.unit.test.ts` counts synthetic GETs through the
+manager and real REST fetcher. One custom search returns 100 items per full
+page. Each PR has one review page and one check page. The first review returns
+429 while the other three initial details are held until classification.
+Counts include user lookup, search and all dispatched requests. The last two
+columns count new requests after classification. These are deterministic
+fixture results against `eca6ab3` and the updated implementation.
+
+|   PRs | Before | After | After detection before fix | After detection with fix |
+| ----: | -----: | ----: | -------------------------: | -----------------------: |
+|    20 |     62 |     8 |                         54 |                        0 |
+|    40 |    122 |     8 |                        114 |                        0 |
+|   100 |    302 |     8 |                        294 |                        0 |
+|   250 |    754 |    10 |                        744 |                        0 |
+|   500 |  1,506 |    12 |                      1,494 |                        0 |
+| 1,000 |  3,011 |    17 |                      2,994 |                        0 |
+
+The number already in flight depends on timing. These figures describe an
+early limit, with no live GitHub requests or latency measurement. Successful
+refreshes still request every detail and independently check reviews and CI.
+
 ## Unit versus E2E
 
 Use unit tests for rules that can be evaluated without a real browser:
@@ -93,9 +126,9 @@ Use unit tests for rules that can be evaluated without a real browser:
   zero results, duplicate hits, and the 1,000-result API ceiling;
 - GitHub rate-limit classification, deadline precedence, persisted cooldown
   restoration, active-refresh suppression, expiry, and successful recovery;
-- optional review/CI rate limits retaining `pending`/`unknown`, selecting the latest
-  deadline, persisting a successful complete snapshot, and suppressing the
-  subsequent refresh without retrying the current one;
+- optional limits stopping queued and dependent work, including later pages
+  and combined status, retaining the latest cooldown alongside other failures,
+  and committing Pending/Unknown fallbacks only with full identity coverage;
 - endpoint-specific request counts, including canonical-detail reuse and
   pre-detail deduplication of matching search results;
 - encrypted canonical-detail ETag cache loading and one-batch persistence,

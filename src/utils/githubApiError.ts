@@ -25,27 +25,12 @@ export async function analyzeGitHubHttpError(
     if (rateLimit) {
         const resetTime = formatGitHubCooldownTime(rateLimit.nextAllowedAt);
         return {
-            message: `GitHub API rate limit exceeded (resets at ${resetTime}). Please wait before trying again.`,
+            message: rateLimit.deadlineSource.endsWith('fallback')
+                ? `GitHub API rate limit exceeded. Please wait until ${resetTime} before trying again.`
+                : `GitHub API rate limit exceeded (resets at ${resetTime}). Please wait before trying again.`,
             isRateLimit: true,
             isAuth: false,
             rateLimit,
-        };
-    }
-
-    const lowerBody = body.toLowerCase();
-    const isRecognizedWithoutDeadline =
-        (status === 403 &&
-            response.headers.get('x-ratelimit-remaining') === '0') ||
-        status === 429 ||
-        lowerBody.includes('secondary rate limit') ||
-        lowerBody.includes('abuse detection') ||
-        lowerBody.includes('rate limit');
-    if (isRecognizedWithoutDeadline) {
-        return {
-            message:
-                'GitHub API rate limit exceeded. Please wait before trying again.',
-            isRateLimit: true,
-            isAuth: false,
         };
     }
 

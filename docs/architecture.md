@@ -106,13 +106,12 @@ fetches GitHub directly from `useAuth`. Pure domain decisions should gradually
 move to framework-independent functions when those areas are changed, but this
 document does not prescribe an unscoped rewrite.
 
-Manual refresh and custom-query actions use the existing `CHECK_PRS`
-request/response boundary as their completion signal. The background responds
-only after its serialized refresh (or immediate cooldown suppression) settles;
-the popup then clears loading in structured cleanup. Encrypted app-data storage
-changes are the authoritative popup reload signal, so failed or cooldown-
-suppressed refreshes do not manufacture a read. `DATA_UPDATED` remains a
-semantic notification without duplicating the storage-driven reload. Popup
+Manual refresh, save and reset each use one `CHECK_PRS` message. An omitted
+query follows the latest selection, a non-empty string saves a custom query
+and `null` restores the default searches. The response ends the popup's
+loading state even on failure or cooldown. Encrypted storage changes drive
+reloads. A preference change can trigger one before a successful snapshot
+arrives. `DATA_UPDATED` does not trigger an extra read. Popup
 loads are serialized locally, with at most one trailing pass when another
 committed storage change arrives during an active decrypt, so later states are
 not lost and decrypt work never runs in parallel.
@@ -215,8 +214,8 @@ The background context is split across `entrypoints/background.ts` and
 - `api.ts` queries GitHub and maps results into the shared `PullRequest` model.
   It also classifies HTTP errors and currently sends UI messages through a
   notification callback and `browser.runtime`.
-- `githubRateLimit.ts` derives structured cooldown metadata from recognized
-  rate-limit responses and persists the current GitHub cooldown separately
+- `githubRequests.ts` coordinates dispatch and observes rate limits across
+  the refresh. `githubRateLimit.ts` persists the current cooldown separately
   from encrypted application data.
 - `notifications.ts` reads the encrypted notification preference, throttles
   repeated notifications in memory, creates browser notifications, and handles
@@ -231,8 +230,9 @@ do not survive a background restart.
 
 An explicit sign-out is a session lock, not account deletion. The background
 increments a session generation and aborts the generation's active refresh
-before clearing its in-memory password. Each refresh owns an `AbortController`
-and captures its starting generation. A refresh whose generation is no longer
+before clearing its in-memory password. Each refresh captures its starting generation. Overlapping queries share
+an `AbortController` so locking the session also aborts requests still settling
+for a superseded query. A refresh whose generation is no longer
 current cannot dispatch another GitHub request, report an API error, update the
 badge, write current or comparison PR state, persist its cooldown result,
 notify the popup, or create a notification. Its detached in-flight bookkeeping
@@ -241,6 +241,25 @@ remembered-session removal, refresh/expiry alarm cleanup, and any app-data
 mutation already submitted before it acknowledges success. The encrypted PAT,
 encrypted application data, and preferences remain available for the next
 password-based unlock.
+
+### Query changes during a refresh
+
+Popup and alarm requests for the same search share one operation. A different
+selection immediately takes ownership of the refresh. The background saves it
+through the encrypted mutation queue, then waits for previously dispatched
+requests and their cooldown writes before starting network work. Only the latest
+selection can start further requests or publish results. The same guard protects
+snapshot encryption, badge updates, cache writes, popup messages and notifications.
+Rapid changes can therefore skip an intermediate search. A change bypasses the
+four-second manual and five-minute automatic throttles. The persisted GitHub
+cooldown still applies.
+
+While the selection differs from the last complete snapshot, encrypted AppData
+records its previous `snapshotQuery` (null for the default dashboard). The popup
+labels retained results and suppresses the Checked time. Pending notification
+replay waits. Returning to the original selection or committing a complete
+snapshot removes the marker. Older data without it is assumed to match the saved
+preference. A failed preference write leaves the saved selection unchanged.
 
 ## GitHub API and data access
 
@@ -338,37 +357,42 @@ product rule rather than redefining ambiguous unsubmitted or dismissed
 review semantics. Review-request discovery and conversation comments remain
 separate from submitted review-history status.
 
-An ordinary required-detail failure preserves the complete evaluation behavior
-for scheduled work. Once a required-detail rate limit is recognized, the pool
-stops starting queued PRs because the refresh is already untrustworthy;
-already-running work units settle without request cancellation. Rate-limit
-metadata from those results still participates in the existing preferred
-failure selection and persisted cooldown flow.
+### Rate limits and complete results
 
-Session invalidation is separate from required-failure and rate-limit
-scheduling. The refresh session signal is passed through `/user`, paginated
-search, required details, reviews, checks, and combined-status requests.
-Invalidation aborts active fetches and is checked after asynchronous response
-or JSON work and before each later page, queued PR unit, optional request, or
-error side effect. It settles silently rather than being classified as a
-GitHub failure. This does not change the existing decision to let a default
-search peer continue merely because its sibling encountered a rate limit.
+`githubRequests.ts` checks one stop flag immediately before each GitHub GET,
+including user lookup, every page of all searches, reviews and checks, details
+and combined status. A 429 or an exhausted 403 stops scheduling immediately.
+The existing classifier also recognises limits from the response body.
+An ordinary permission denial does not stop the pool. Dispatched requests
+settle, so concurrent errors can still extend the cooldown. No worker can
+dispatch a dependent request after detection.
 
-Recognized rate limits on required refresh requests (`/user`, issue search, or
-canonical PR detail) record one conservative global GitHub cooldown in local
-extension storage. `Retry-After` takes precedence over an exhausted
-`x-ratelimit-reset`; recognized secondary limits otherwise use GitHub's
-one-minute fallback guidance. Before `/user`, the background reads that
-persisted state, silently suppresses automatic polling while it is active, and
-reports the deadline to a manual caller while continuing to show cached data.
-The MV3 worker does not sleep or retry in place. Expiry permits a normal
-refresh. A success without a new rate limit clears the prior cooldown, while a
-success containing optional rate-limit metadata persists the latest known
-`nextAllowedAt` across all optional requests. That refresh still finishes all
-bounded PR work units and persists the complete, trustworthy PR snapshot; the
-cooldown suppresses only subsequent refreshes. This deliberately avoids
-stopping queued work on an optional failure, which would leave incomplete PR
-identity coverage.
+The manager persists the latest deadline for the session, even when the query
+has been superseded or another request failed. A valid Retry-After takes
+precedence over an exhausted budget's reset timestamp. A recognised limit with
+neither gets a one-minute fallback, including primary limits. The next manual
+request explains an active cooldown and automatic checks stay silent. After
+expiry the next eligible check starts normally. There is no sleeping worker,
+retry loop or automatic continuation.
+
+The fetcher only returns PRs on success. Discovery must finish and every
+deduplicated search item must have a validated canonical detail. This check
+precedes closed-state filtering and deduplication by numeric ID.
+
+- If all required details arrived, optional limits can still produce a complete
+  result with Pending reviews or Unknown CI. The cooldown still applies.
+- Missing or unstarted required work under a limit returns `interrupted`.
+  Ordinary required failures return `failure`. Both report one error and leave
+  snapshots, pending IDs, hidden state, successful time, badge and cache intact.
+  A complete search with zero results still clears the list.
+- Invalidated sessions and superseded requests use the existing cancellation
+  exception and settle silently. Sign-out, expiry and Full Reset invalidate
+  the session itself, preventing late cooldown commits too.
+
+A local debug summary records endpoint counts, observed remaining core/search
+budgets, completed and unstarted PRs, duration, outcome and cooldown class.
+It contains no query, URL, PR content or credentials and adds no telemetry,
+storage or API calls.
 
 Current boundary note: transport, response interpretation, transformation,
 error notification, and browser messaging are not fully separated. Preserve
@@ -438,8 +462,8 @@ The five-minute alarm checks PRs only when a session password is available or
 can be restored. Automatic and manual refreshes have additional in-memory
 throttles in `prManager.ts`.
 
-After a successful fetch, the manager updates the badge, stores the current PR
-snapshot, compares it with `oldPullRequests`, and records genuinely new,
+After a successful fetch, the manager stores the current PR snapshot, updates
+the badge, compares it with `oldPullRequests`, and records genuinely new,
 notification-eligible PR IDs. The same serialized mutation advances
 `oldPullRequests`, prunes pending IDs that are absent from the latest complete
 snapshot, and merges new IDs without duplication. This happens for every
@@ -505,8 +529,8 @@ duplicates when touching that area.
 2. A new token is validated against GitHub and encrypted with the user's
    password. The popup sends the password/remember choice to the background.
 3. A popup action or periodic alarm asks `prManager` to refresh.
-4. `prManager` decrypts the token, fetches and normalizes GitHub PR data, updates
-   the badge, encrypts the new snapshot, evaluates notifications, and sends a
+4. `prManager` decrypts the token, fetches and normalizes GitHub PR data, encrypts
+   the new snapshot, updates the badge, evaluates notifications, and sends a
    `DATA_UPDATED` or `SHOW_ERROR` runtime message.
 5. `usePullRequests` also watches encrypted storage changes. It decrypts the
    current data, merges separately stored hidden IDs, applies filters and sort

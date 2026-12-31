@@ -75,6 +75,17 @@ const session = () => {
 describe('durable pending PR notification replay', () => {
     let storedData: AppData;
 
+    it('retains pending IDs without replaying a previous query after a suppressed change', async () => {
+        storedData.pullRequests = [pullRequest(1)];
+        storedData.preferences = { customQuery: 'is:pr' };
+        storedData.snapshotQuery = null;
+        storedData.pendingNotificationPullRequestIds = [1];
+        await replayPendingPullRequestNotificationsForActiveSession();
+        expect(createNotification).not.toHaveBeenCalled();
+        expect(encryptAppData).not.toHaveBeenCalled();
+        expect(storedData.pendingNotificationPullRequestIds).toEqual([1]);
+    });
+
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();

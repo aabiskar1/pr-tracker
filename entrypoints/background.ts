@@ -150,10 +150,16 @@ export default defineBackground(() => {
 
         if (typedMessage.type === 'CHECK_PRS') {
             const isManualRefresh = typedMessage.manual === true;
-            const customQueryFromMsg =
-                typeof typedMessage.customQuery === 'string'
-                    ? typedMessage.customQuery
-                    : undefined;
+            const customQueryFromMsg = typedMessage.customQuery;
+            if (
+                customQueryFromMsg !== undefined &&
+                customQueryFromMsg !== null &&
+                (typeof customQueryFromMsg !== 'string' ||
+                    !customQueryFromMsg.trim())
+            ) {
+                sendResponse(false);
+                return true;
+            }
             checkPullRequests(isManualRefresh, customQueryFromMsg)
                 .then(() => {
                     sendResponse(true);

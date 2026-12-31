@@ -18,6 +18,7 @@ type GitHubScenario = {
     >;
     userStatus?: number;
     searchStatus?: number;
+    reviewStatus?: number;
     detailStatusByPrId?: Record<number, number>;
 };
 
@@ -102,6 +103,11 @@ export function responseFor(
     if (!pr) return { status: 404, body: { message: 'Fixture not found' } };
 
     if (new URL(url).pathname === `${new URL(prApiUrl(pr)).pathname}/reviews`) {
+        if (scenario.reviewStatus)
+            return {
+                status: scenario.reviewStatus,
+                body: { message: 'Review unavailable' },
+            };
         const history = scenario.reviewHistoryByPrId?.[pr.id];
         if (history) {
             const page = Number(new URL(url).searchParams.get('page') ?? 1);

@@ -30,6 +30,7 @@ interface DashboardProps {
     isHydrating?: boolean;
     refreshPullRequests: () => void;
     lastSuccessfulRefreshAt?: string;
+    previousQueryResults?: boolean;
     handleSignOut: () => void;
     filterState: FilterState;
     handleFilterChange: (filters: FilterState) => void;
@@ -66,6 +67,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     isHydrating = isInitialLoading,
     refreshPullRequests,
     lastSuccessfulRefreshAt,
+    previousQueryResults,
     handleSignOut,
     filterState,
     handleFilterChange,
@@ -249,9 +251,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             aria-hidden="true"
                         />
                     </Button>
-                    <LastChecked
-                        lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
-                    />
+                    {previousQueryResults ? (
+                        <span
+                            role="status"
+                            className="min-w-0 flex-1 text-right text-xs leading-tight text-muted-foreground"
+                        >
+                            Results from previous query
+                        </span>
+                    ) : (
+                        <LastChecked
+                            lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
+                        />
+                    )}
                     <Button
                         onClick={refreshPullRequests}
                         size="sm"

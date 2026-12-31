@@ -370,6 +370,43 @@ describe('background remembered-session wiring', () => {
         });
     });
 
+    it.each([null, undefined])(
+        'passes through the CHECK_PRS query selection %s',
+        async (customQuery) => {
+            const listener = await loadBackground();
+            const respond = vi.fn();
+            listener(
+                {
+                    type: 'CHECK_PRS',
+                    manual: true,
+                    ...(customQuery === undefined ? {} : { customQuery }),
+                },
+                {},
+                respond
+            );
+            expect(checkPullRequests).toHaveBeenCalledExactlyOnceWith(
+                true,
+                customQuery
+            );
+            await vi.waitFor(() => expect(respond).toHaveBeenCalledWith(true));
+        }
+    );
+
+    it.each([42, '  '])(
+        'rejects an invalid query %s without replacing the current refresh',
+        async (customQuery) => {
+            const listener = await loadBackground();
+            const respond = vi.fn();
+            listener(
+                { type: 'CHECK_PRS', manual: true, customQuery },
+                {},
+                respond
+            );
+            expect(respond).toHaveBeenCalledWith(false);
+            expect(checkPullRequests).not.toHaveBeenCalled();
+        }
+    );
+
     it('rejects invalid or unauthenticated app-data mutation messages', async () => {
         const listener = await loadBackground();
         const { state } = await import('../../src/background/state');

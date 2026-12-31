@@ -510,7 +510,7 @@ describe('encrypted canonical detail cache', () => {
                 'x-ratelimit-reset': String(Math.ceil(Date.now() / 1000) + 60),
             })
         );
-        expect(failure.result.status).toBe('failure');
+        expect(failure.result.status).toBe('interrupted');
         expect(failure.result.rateLimit).toBeDefined();
     });
 

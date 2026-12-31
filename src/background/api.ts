@@ -10,10 +10,8 @@ import {
     analyzeGitHubHttpError,
     type GitHubApiErrorInfo,
 } from '../utils/githubApiError';
-import {
-    selectLatestGitHubRateLimitCooldown,
-    type GitHubRateLimitCooldown,
-} from '../utils/githubRateLimit';
+import type { GitHubRateLimitCooldown } from '../utils/githubRateLimit';
+import { GitHubRequests } from './githubRequests';
 import { mapWithConcurrency } from '../utils/mapWithConcurrency';
 import type { DetailCache } from './detailCache';
 import {
@@ -31,26 +29,26 @@ export type PullRequestFetchResult =
           pullRequests: PullRequest[];
           rateLimit?: GitHubRateLimitCooldown;
       }
+    | { status: 'interrupted'; rateLimit: GitHubRateLimitCooldown }
     | { status: 'failure'; rateLimit?: GitHubRateLimitCooldown };
 
 export type ApiErrorInfo = GitHubApiErrorInfo;
 
+type NotificationHandler = (
+    id: string | undefined,
+    options: {
+        type: 'basic';
+        iconUrl: string;
+        title: string;
+        message: string;
+    },
+    forceShow?: boolean
+) => Promise<void>;
+
 type ReviewStatus = 'approved' | 'changes-requested' | 'pending';
-type OptionalStatusResult<TStatus extends string> = {
-    status: TStatus;
-    rateLimit?: GitHubRateLimitCooldown;
-};
 type DetailedPullRequestResult =
-    | {
-          status: 'success';
-          pullRequest: PullRequest;
-          rateLimit?: GitHubRateLimitCooldown;
-      }
-    | {
-          status: 'failure';
-          response?: Response;
-          rateLimit?: GitHubRateLimitCooldown;
-      };
+    | { status: 'success'; pullRequest: PullRequest }
+    | { status: 'failure'; response?: Response };
 type SearchFetchResult =
     | { status: 'success'; items: GitHubIssueSearchItem[] }
     | { status: 'failure'; context: string; response?: Response };
@@ -74,25 +72,18 @@ export const analyzeHttpError = analyzeGitHubHttpError;
 
 export async function handleApiError(
     response: Response,
-    createNotification: (
-        id: string | undefined,
-        options: {
-            type: 'basic';
-            iconUrl: string;
-            title: string;
-            message: string;
-        },
-        forceShow?: boolean
-    ) => Promise<void>,
+    createNotification: NotificationHandler,
     context: string = 'API request',
     refreshSession?: RefreshSessionContext
 ): Promise<ApiErrorInfo> {
     assertRefreshSessionValid(refreshSession);
-    const errorInfo = await analyzeHttpError(response);
+    const errorInfo =
+        refreshSession?.requests?.limitError ??
+        (await analyzeHttpError(response));
     assertRefreshSessionValid(refreshSession);
     console.error(
         `${context} failed with status: ${response.status}`,
-        errorInfo
+        errorInfo.rateLimit ? errorInfo.rateLimit.classification : errorInfo
     );
 
     await createNotification(
@@ -155,8 +146,9 @@ function getNextReviewPageUrl(
 async function getReviewStatus(
     prUrl: string,
     token: string,
+    requests: GitHubRequests,
     refreshSession?: RefreshSessionContext
-): Promise<OptionalStatusResult<ReviewStatus>> {
+): Promise<ReviewStatus> {
     try {
         assertRefreshSessionValid(refreshSession);
         const reviewsUrl = `${prUrl}/reviews`;
@@ -169,24 +161,14 @@ async function getReviewStatus(
             if (!pageUrl || visitedUrls.has(pageUrl))
                 throw new Error('Repeated review pagination page');
             visitedUrls.add(pageUrl);
-            const response = await fetch(pageUrl, {
-                signal: refreshSession?.signal,
-                headers: {
-                    Authorization: `token ${token}`,
-                    Accept: 'application/vnd.github.v3+json',
-                },
-            });
+            const response = await requests.get(
+                'reviews',
+                pageUrl,
+                token,
+                refreshSession
+            );
             assertRefreshSessionValid(refreshSession);
-            if (!response.ok) {
-                const errorInfo = await analyzeHttpError(response);
-                assertRefreshSessionValid(refreshSession);
-                return {
-                    status: 'pending',
-                    ...(errorInfo.rateLimit
-                        ? { rateLimit: errorInfo.rateLimit }
-                        : {}),
-                };
-            }
+            if (!response?.ok) return 'pending';
 
             const data: unknown = await response.json();
             assertRefreshSessionValid(refreshSession);
@@ -229,14 +211,13 @@ async function getReviewStatus(
 
         assertRefreshSessionValid(refreshSession);
         const states = Array.from(latestReviews.values());
-        if (states.includes('CHANGES_REQUESTED'))
-            return { status: 'changes-requested' };
-        if (states.includes('APPROVED')) return { status: 'approved' };
-        return { status: 'pending' };
-    } catch (error) {
+        if (states.includes('CHANGES_REQUESTED')) return 'changes-requested';
+        if (states.includes('APPROVED')) return 'approved';
+        return 'pending';
+    } catch {
         assertRefreshSessionValid(refreshSession);
-        console.error('Error fetching review status:', error);
-        return { status: 'pending' };
+        console.error('Error fetching review status');
+        return 'pending';
     }
 }
 
@@ -244,8 +225,9 @@ async function getCIStatus(
     repoUrl: string,
     headSha: string,
     token: string,
+    requests: GitHubRequests,
     refreshSession?: RefreshSessionContext
-): Promise<OptionalStatusResult<CIStatus>> {
+): Promise<CIStatus> {
     try {
         const checkRuns: GitHubCheckRun[] = [];
         const seenIds = new Set<number>();
@@ -255,24 +237,14 @@ async function getCIStatus(
         for (let page = 1; page <= CI_CHECKS_MAX_PAGES; page++) {
             assertRefreshSessionValid(refreshSession);
             const checksUrl = `${repoUrl}/commits/${headSha}/check-runs?per_page=${CI_CHECKS_PER_PAGE}&page=${page}`;
-            const response = await fetch(checksUrl, {
-                signal: refreshSession?.signal,
-                headers: {
-                    Authorization: `token ${token}`,
-                    Accept: 'application/vnd.github.v3+json',
-                },
-            });
+            const response = await requests.get(
+                'checks',
+                checksUrl,
+                token,
+                refreshSession
+            );
             assertRefreshSessionValid(refreshSession);
-            if (!response.ok) {
-                const errorInfo = await analyzeHttpError(response);
-                assertRefreshSessionValid(refreshSession);
-                return {
-                    status: 'unknown',
-                    ...(errorInfo.rateLimit
-                        ? { rateLimit: errorInfo.rateLimit }
-                        : {}),
-                };
-            }
+            if (!response?.ok) return 'unknown';
             const data = await response.json();
             assertRefreshSessionValid(refreshSession);
             if (
@@ -316,10 +288,10 @@ async function getCIStatus(
                             : run.conclusion === null)
                 )
             )
-                return { status: 'unknown' };
+                return 'unknown';
             totalCount = Number(data.total_count);
             for (const run of data.check_runs) {
-                if (seenIds.has(run.id)) return { status: 'unknown' };
+                if (seenIds.has(run.id)) return 'unknown';
                 seenIds.add(run.id);
                 checkRuns.push(run);
             }
@@ -330,12 +302,12 @@ async function getCIStatus(
                         response.headers.get('link') ?? ''
                     )
                 )
-                    return { status: 'unknown' };
+                    return 'unknown';
                 break;
             }
         }
         if (totalCount === undefined || checkRuns.length !== totalCount)
-            return { status: 'unknown' };
+            return 'unknown';
 
         if (checkRuns.length === 0) {
             // The combined state covers ALL contexts, even when statuses is
@@ -343,15 +315,14 @@ async function getCIStatus(
             // https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference
             const statusUrl = `${repoUrl}/commits/${headSha}/status`;
             assertRefreshSessionValid(refreshSession);
-            const statusResp = await fetch(statusUrl, {
-                signal: refreshSession?.signal,
-                headers: {
-                    Authorization: `token ${token}`,
-                    Accept: 'application/vnd.github.v3+json',
-                },
-            });
+            const statusResp = await requests.get(
+                'status',
+                statusUrl,
+                token,
+                refreshSession
+            );
             assertRefreshSessionValid(refreshSession);
-            if (statusResp.ok) {
+            if (statusResp?.ok) {
                 const statusData = await statusResp.json();
                 assertRefreshSessionValid(refreshSession);
                 if (
@@ -375,58 +346,44 @@ async function getCIStatus(
                             )
                     )
                 )
-                    return { status: 'unknown' };
+                    return 'unknown';
                 if (statusData.statuses.length === 0) {
-                    return {
-                        status:
-                            statusData.total_count === 0 &&
-                            !/rel\s*=\s*["']?next\b/i.test(
-                                statusResp.headers.get('link') ?? ''
-                            ) &&
-                            statusData.state === 'pending'
-                                ? 'no-ci'
-                                : 'unknown',
-                    };
+                    return statusData.total_count === 0 &&
+                        !/rel\s*=\s*["']?next\b/i.test(
+                            statusResp.headers.get('link') ?? ''
+                        ) &&
+                        statusData.state === 'pending'
+                        ? 'no-ci'
+                        : 'unknown';
                 }
                 if (
                     statusData.state === 'failure' ||
                     statusData.state === 'error'
                 )
-                    return { status: 'failing' };
-                if (statusData.state === 'success')
-                    return { status: 'passing' };
-                if (statusData.state === 'pending')
-                    return { status: 'pending' };
-            } else {
-                const errorInfo = await analyzeHttpError(statusResp);
-                assertRefreshSessionValid(refreshSession);
-                return {
-                    status: 'unknown',
-                    ...(errorInfo.rateLimit
-                        ? { rateLimit: errorInfo.rateLimit }
-                        : {}),
-                };
+                    return 'failing';
+                if (statusData.state === 'success') return 'passing';
+                if (statusData.state === 'pending') return 'pending';
             }
-            return { status: 'unknown' };
+            return 'unknown';
         }
 
         const hasFailure = checkRuns.some(
             (run: { status: string; conclusion: string | null }) =>
                 run.conclusion === 'failure' || run.conclusion === 'timed_out'
         );
-        if (hasFailure) return { status: 'failing' };
+        if (hasFailure) return 'failing';
 
         const allPassed = checkRuns.every(
             (run: { status: string; conclusion: string | null }) =>
                 run.status === 'completed' && run.conclusion === 'success'
         );
-        if (allPassed) return { status: 'passing' };
+        if (allPassed) return 'passing';
 
-        return { status: 'pending' };
-    } catch (error) {
+        return 'pending';
+    } catch {
         assertRefreshSessionValid(refreshSession);
-        console.error('Error fetching CI status:', error);
-        return { status: 'unknown' };
+        console.error('Error fetching CI status');
+        return 'unknown';
     }
 }
 
@@ -552,23 +509,16 @@ function mapPullRequestDetail(
 }
 
 async function reportIncompleteRefresh(
-    createNotification: (
-        id: string | undefined,
-        options: {
-            type: 'basic';
-            iconUrl: string;
-            title: string;
-            message: string;
-        },
-        forceShow?: boolean
-    ) => Promise<void>,
+    createNotification: NotificationHandler,
     response?: Response,
-    refreshSession?: RefreshSessionContext
+    refreshSession?: RefreshSessionContext,
+    limitError?: ApiErrorInfo
 ): Promise<ApiErrorInfo | null> {
     assertRefreshSessionValid(refreshSession);
-    const errorInfo = response ? await analyzeHttpError(response) : null;
+    const errorInfo =
+        limitError ?? (response ? await analyzeHttpError(response) : null);
     assertRefreshSessionValid(refreshSession);
-    const message = `GitHub data could not be refreshed completely. Your cached pull requests were preserved. Please try again.${errorInfo ? ` ${errorInfo.message}` : ''}`;
+    const message = `GitHub data could not be refreshed completely. Your cached pull requests were preserved.${errorInfo ? ` ${errorInfo.message}` : ''}`;
 
     await createNotification(
         undefined,
@@ -617,6 +567,7 @@ async function fetchSearchResults(
     query: string,
     token: string,
     context: string,
+    requests: GitHubRequests,
     refreshSession?: RefreshSessionContext
 ): Promise<SearchFetchResult> {
     const items: GitHubIssueSearchItem[] = [];
@@ -625,26 +576,22 @@ async function fetchSearchResults(
     for (let page = 1; page <= SEARCH_MAX_PAGES; page += 1) {
         assertRefreshSessionValid(refreshSession);
         const pageContext = `${context} (page ${page})`;
-        let response: Response;
+        let response: Response | undefined;
         try {
-            response = await fetch(
+            response = await requests.get(
+                'search',
                 `https://api.github.com/search/issues?q=${encodeURIComponent(query)}&per_page=${SEARCH_RESULTS_PER_PAGE}&page=${page}`,
-                {
-                    signal: refreshSession?.signal,
-                    headers: {
-                        Authorization: `token ${token}`,
-                        Accept: 'application/vnd.github.v3+json',
-                    },
-                }
+                token,
+                refreshSession
             );
             assertRefreshSessionValid(refreshSession);
-        } catch (error) {
+        } catch {
             assertRefreshSessionValid(refreshSession);
-            console.error(`${pageContext} failed:`, error);
+            console.error(`${pageContext} failed`);
             return { status: 'failure', context: pageContext };
         }
 
-        if (!response.ok) {
+        if (!response?.ok) {
             return { status: 'failure', context: pageContext, response };
         }
 
@@ -652,9 +599,9 @@ async function fetchSearchResults(
         try {
             rawData = await response.json();
             assertRefreshSessionValid(refreshSession);
-        } catch (error) {
+        } catch {
             assertRefreshSessionValid(refreshSession);
-            console.error(`${pageContext} returned invalid JSON:`, error);
+            console.error(`${pageContext} returned invalid JSON`);
             return { status: 'failure', context: pageContext };
         }
 
@@ -692,16 +639,7 @@ async function fetchSearchResults(
 
 async function reportSearchFailure(
     result: Extract<SearchFetchResult, { status: 'failure' }>,
-    createNotification: (
-        id: string | undefined,
-        options: {
-            type: 'basic';
-            iconUrl: string;
-            title: string;
-            message: string;
-        },
-        forceShow?: boolean
-    ) => Promise<void>,
+    createNotification: NotificationHandler,
     refreshSession?: RefreshSessionContext
 ): Promise<ApiErrorInfo | null> {
     assertRefreshSessionValid(refreshSession);
@@ -720,38 +658,29 @@ async function reportSearchFailure(
     );
 }
 
-async function preferRateLimitedFailure<T extends { response?: Response }>(
-    failures: T[]
-): Promise<T> {
-    for (const failure of failures) {
-        if (
-            failure.response &&
-            (await analyzeHttpError(failure.response)).rateLimit
-        ) {
-            return failure;
-        }
-    }
-    return failures[0]!;
-}
-
 export async function fetchPullRequests(
     token: string,
     user: { login: string; avatar_url: string },
     customQuery: string | undefined,
-    createNotification: (
-        id: string | undefined,
-        options: {
-            type: 'basic';
-            iconUrl: string;
-            title: string;
-            message: string;
-        },
-        forceShow?: boolean
-    ) => Promise<void>,
+    createNotification: NotificationHandler,
     refreshSession?: RefreshSessionContext,
     detailCache?: DetailCache
 ): Promise<PullRequestFetchResult> {
     assertRefreshSessionValid(refreshSession);
+    const requests = refreshSession?.requests ?? new GitHubRequests();
+    const incomplete = async (
+        response?: Response
+    ): Promise<PullRequestFetchResult> => {
+        await reportIncompleteRefresh(
+            createNotification,
+            response,
+            refreshSession,
+            requests.limitError
+        );
+        return requests.cooldown
+            ? { status: 'interrupted', rateLimit: requests.cooldown }
+            : { status: 'failure' };
+    };
     let prItems: GitHubIssueSearchItem[] = [];
     const discoverySources = new Map<
         string,
@@ -763,20 +692,17 @@ export async function fetchPullRequests(
             customQuery,
             token,
             'Custom PR search',
+            requests,
             refreshSession
         );
         if (customResult.status === 'failure') {
-            const errorInfo = await reportSearchFailure(
+            if (requests.cooldown) return incomplete();
+            await reportSearchFailure(
                 customResult,
                 createNotification,
                 refreshSession
             );
-            return {
-                status: 'failure',
-                ...(errorInfo?.rateLimit
-                    ? { rateLimit: errorInfo.rateLimit }
-                    : {}),
-            };
+            return { status: 'failure' };
         }
         prItems = customResult.items;
     } else {
@@ -790,18 +716,21 @@ export async function fetchPullRequests(
                     searchQuery,
                     token,
                     'Authored PR search',
+                    requests,
                     refreshSession
                 ),
                 fetchSearchResults(
                     assignedQuery,
                     token,
                     'Review PR search',
+                    requests,
                     refreshSession
                 ),
                 fetchSearchResults(
                     reviewedQuery,
                     token,
                     'Reviewed PR search',
+                    requests,
                     refreshSession
                 ),
             ]);
@@ -812,30 +741,16 @@ export async function fetchPullRequests(
             reviewResult.status === 'failure' ||
             reviewedResult.status === 'failure'
         ) {
-            const searchFailures = [
-                authoredResult,
-                reviewResult,
-                reviewedResult,
-            ].filter(
-                (
-                    result
-                ): result is Extract<
-                    SearchFetchResult,
-                    { status: 'failure' }
-                > => result.status === 'failure'
-            );
-            const failure = await preferRateLimitedFailure(searchFailures);
-            const errorInfo = await reportSearchFailure(
+            if (requests.cooldown) return incomplete();
+            const failure = [authoredResult, reviewResult, reviewedResult].find(
+                (result) => result.status === 'failure'
+            )!;
+            await reportSearchFailure(
                 failure,
                 createNotification,
                 refreshSession
             );
-            return {
-                status: 'failure',
-                ...(errorInfo?.rateLimit
-                    ? { rateLimit: errorInfo.rateLimit }
-                    : {}),
-            };
+            return { status: 'failure' };
         }
 
         for (const [result, source] of [
@@ -857,7 +772,7 @@ export async function fetchPullRequests(
     prItems = deduplicateSearchItems(prItems);
 
     // Canonical PR details are required and validated before optional review
-    // and CI requests begin. Supporting failures degrade to "pending".
+    // and CI requests begin. Missing reviews become pending and missing CI becomes unknown.
     const getPRDetails = async (
         item: GitHubIssueSearchItem,
         token: string
@@ -885,17 +800,15 @@ export async function fetchPullRequests(
                 cachedDetail = null;
             }
 
-            const prResponse = await fetch(prUrl, {
-                signal: refreshSession?.signal,
-                headers: {
-                    Authorization: `token ${token}`,
-                    Accept: 'application/vnd.github.v3+json',
-                    ...(cachedDetail
-                        ? { 'If-None-Match': cachedDetail.etag }
-                        : {}),
-                },
-            });
+            const prResponse = await requests.get(
+                'detail',
+                prUrl,
+                token,
+                refreshSession,
+                cachedDetail?.etag
+            );
             assertRefreshSessionValid(refreshSession);
+            if (!prResponse) return { status: 'failure' };
             detailCache?.observe(prResponse);
 
             if (
@@ -905,15 +818,7 @@ export async function fetchPullRequests(
                 console.error(
                     `Required PR detail request failed with status: ${prResponse.status}`
                 );
-                const errorInfo = await analyzeHttpError(prResponse);
-                assertRefreshSessionValid(refreshSession);
-                return {
-                    status: 'failure',
-                    response: prResponse,
-                    ...(errorInfo.rateLimit
-                        ? { rateLimit: errorInfo.rateLimit }
-                        : {}),
-                };
+                return { status: 'failure', response: prResponse };
             }
 
             const prData: unknown =
@@ -957,24 +862,18 @@ export async function fetchPullRequests(
             }
 
             const [reviewResult, ciResult] = await Promise.all([
-                getReviewStatus(prUrl, token, refreshSession),
+                getReviewStatus(prUrl, token, requests, refreshSession),
                 ciContext
                     ? getCIStatus(
                           ciContext.repoUrl,
                           ciContext.headSha,
                           token,
+                          requests,
                           refreshSession
                       )
-                    : Promise.resolve<OptionalStatusResult<CIStatus>>({
-                          status: 'unknown',
-                      }),
+                    : ('unknown' as const),
             ]);
             assertRefreshSessionValid(refreshSession);
-            const rateLimit = selectLatestGitHubRateLimitCooldown([
-                reviewResult.rateLimit,
-                ciResult.rateLimit,
-            ]);
-
             return {
                 status: 'success',
                 pullRequest: {
@@ -982,14 +881,13 @@ export async function fetchPullRequests(
                     ...(discoverySources.has(prUrl)
                         ? { discoverySources: discoverySources.get(prUrl) }
                         : {}),
-                    review_status: reviewResult.status,
-                    ci_status: ciResult.status,
+                    review_status: reviewResult,
+                    ci_status: ciResult,
                 },
-                ...(rateLimit ? { rateLimit } : {}),
             };
-        } catch (error) {
+        } catch {
             assertRefreshSessionValid(refreshSession);
-            console.error('Error fetching PR details:', error);
+            console.error('Error fetching PR details');
             return { status: 'failure' };
         }
     };
@@ -1000,40 +898,23 @@ export async function fetchPullRequests(
         PR_DETAIL_CONCURRENCY,
         (item) => getPRDetails(item, token),
         {
-            stopScheduling: (result) =>
-                result.status === 'failure' && Boolean(result.rateLimit),
+            stopScheduling: () => requests.stopped,
         }
     );
     assertRefreshSessionValid(refreshSession);
-    const failedDetails = detailResults.filter(
-        (
-            result
-        ): result is Extract<
-            DetailedPullRequestResult,
-            { status: 'failure' }
-        > => result.status === 'failure'
-    );
-    if (failedDetails.length > 0) {
-        const failedDetail = await preferRateLimitedFailure(failedDetails);
-        const errorInfo = await reportIncompleteRefresh(
-            createNotification,
-            failedDetail.response,
-            refreshSession
-        );
-        return {
-            status: 'failure',
-            ...(errorInfo?.rateLimit ? { rateLimit: errorInfo.rateLimit } : {}),
-        };
-    }
-
     const successfulDetails = detailResults.filter(
-        (
-            result
-        ): result is Extract<
-            DetailedPullRequestResult,
-            { status: 'success' }
-        > => result.status === 'success'
+        (result) => result.status === 'success'
     );
+    requests.completed = successfulDetails.length;
+    requests.unstarted = prItems.length - detailResults.length;
+    // Check coverage before canonical closed-state filtering and ID deduplication.
+    // A stopped pool can return only successes and still be missing queued PRs.
+    if (successfulDetails.length !== prItems.length) {
+        return incomplete(
+            detailResults.find((result) => result.status === 'failure')
+                ?.response
+        );
+    }
     const uniquePRs = Array.from(
         new Map(
             successfulDetails
@@ -1047,10 +928,7 @@ export async function fetchPullRequests(
         ).values()
     );
 
-    const rateLimit = selectLatestGitHubRateLimitCooldown(
-        successfulDetails.map((result) => result.rateLimit)
-    );
-
+    const rateLimit = requests.cooldown;
     return {
         status: 'success',
         pullRequests: uniquePRs,

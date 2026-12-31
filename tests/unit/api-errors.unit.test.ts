@@ -37,6 +37,7 @@ const response = (
     });
 
 describe('analyzeHttpError', () => {
+    afterEach(() => vi.restoreAllMocks());
     it('classifies a 401 response as an authentication failure', async () => {
         await expect(analyzeHttpError(response(401))).resolves.toEqual({
             message:
@@ -62,6 +63,8 @@ describe('analyzeHttpError', () => {
     });
 
     it('classifies a 403 with no remaining requests as rate limited', async () => {
+        const now = Date.parse('2030-01-01T00:00:00Z');
+        vi.spyOn(Date, 'now').mockReturnValue(now);
         const result = await analyzeHttpError(
             response(403, 'Forbidden', {
                 'X-RateLimit-Remaining': '0',
@@ -69,8 +72,12 @@ describe('analyzeHttpError', () => {
         );
 
         expect(result).toEqual({
-            message:
-                'GitHub API rate limit exceeded. Please wait before trying again.',
+            message: expect.stringMatching(/rate limit exceeded.*wait until/i),
+            rateLimit: {
+                classification: 'primary',
+                deadlineSource: 'primary-fallback',
+                nextAllowedAt: now + 60_000,
+            },
             isRateLimit: true,
             isAuth: false,
         });
@@ -93,7 +100,30 @@ describe('analyzeHttpError', () => {
         expect(result.isAuth).toBe(false);
     });
 
-    it('includes a rate-limit reset header without relying on local time formatting', async () => {
+    it('reports the actual reset time when the exhausted budget supplies a usable deadline', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(
+            Date.parse('2030-01-01T00:00:00Z')
+        );
+        const timeSpy = vi
+            .spyOn(Date.prototype, 'toLocaleTimeString')
+            .mockReturnValue('fixed reset time');
+        const result = await analyzeHttpError(
+            response(403, 'rate limit', {
+                'x-ratelimit-remaining': '0',
+                'x-ratelimit-reset': '1893456300',
+            })
+        );
+        expect(result.message).toBe(
+            'GitHub API rate limit exceeded (resets at fixed reset time). Please wait before trying again.'
+        );
+        expect(result.rateLimit).toMatchObject({
+            deadlineSource: 'reset',
+            nextAllowedAt: 1893456300000,
+        });
+        expect(timeSpy).toHaveBeenCalledOnce();
+    });
+
+    it('reports a conservative wait when a generic limit has no usable deadline', async () => {
         const timeSpy = vi
             .spyOn(Date.prototype, 'toLocaleTimeString')
             .mockReturnValue('fixed reset time');
@@ -105,7 +135,7 @@ describe('analyzeHttpError', () => {
         );
 
         expect(result.message).toBe(
-            'GitHub API rate limit exceeded (resets at fixed reset time). Please wait before trying again.'
+            'GitHub API rate limit exceeded. Please wait until fixed reset time before trying again.'
         );
         expect(timeSpy).toHaveBeenCalledOnce();
     });

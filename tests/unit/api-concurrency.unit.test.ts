@@ -251,7 +251,7 @@ describe('fetchPullRequests per-PR concurrency', () => {
         detailGates[4].resolve();
 
         await expect(failedResult).resolves.toEqual({
-            status: 'failure',
+            status: 'interrupted',
             rateLimit: {
                 classification: 'secondary',
                 nextAllowedAt: now.getTime() + 90_000,

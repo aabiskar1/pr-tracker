@@ -6,6 +6,7 @@ import {
     invalidatePullRequestSession,
     resetPullRequestManagerStateForTests,
 } from '../../src/background/prManager';
+import { applyAppDataMutation } from '../../src/background/appDataStore';
 import { constants, state } from '../../src/background/state';
 import { fetchPullRequests, handleApiError } from '../../src/background/api';
 import {
@@ -354,6 +355,9 @@ describe('background PR polling and notification decisions', () => {
         );
 
         const refresh = checkPullRequests(false);
+        await vi.waitFor(() =>
+            expect(getActiveGitHubRateLimitCooldown).toHaveBeenCalledOnce()
+        );
         invalidatePullRequestSession();
         state.sessionPassword = null;
         cooldownLookup.resolve(null);
@@ -794,6 +798,229 @@ describe('background PR polling and notification decisions', () => {
             Promise.all([firstRefresh, secondRefresh])
         ).resolves.toEqual([undefined, undefined]);
         expect(state.isCheckingPRs).toBe(false);
+    });
+
+    it.each([
+        { manual: false, initial: undefined, next: 'is:pr B' },
+        { manual: true, initial: 'is:pr A', next: 'is:pr B' },
+        { manual: true, initial: 'is:pr A', next: null },
+    ])(
+        'retires $initial for $next while the first response is pending (manual=$manual)',
+        async ({ manual, initial, next }) => {
+            const pending = deferred<ReturnType<typeof successfulFetch>>();
+            const save = vi.fn(async () => 1);
+            vi.mocked(createDetailCacheCipher).mockResolvedValueOnce({
+                load: async () => null,
+                save,
+            });
+            vi.mocked(fetchPullRequests)
+                .mockImplementationOnce(
+                    async (_token, _user, _query, _notify, _session, cache) => {
+                        cache!.record(
+                            'https://api.github.com/repos/acme/repo/pulls/1',
+                            new Response(null, { headers: { etag: '"v1"' } }),
+                            pullRequest(1)
+                        );
+                        return pending.promise;
+                    }
+                )
+                .mockResolvedValueOnce(successfulFetch([pullRequest(2)]));
+            const a = checkPullRequests(manual, initial);
+            await vi.waitFor(() =>
+                expect(fetchPullRequests).toHaveBeenCalledOnce()
+            );
+            expect(checkPullRequests(true, initial ?? null)).toBe(a);
+            const b = checkPullRequests(true, next);
+            expect(checkPullRequests()).toBe(b);
+            expect(checkPullRequests(true, next)).toBe(b);
+            await vi.waitFor(() =>
+                expect(storedData.preferences?.customQuery).toBe(
+                    next ?? undefined
+                )
+            );
+            expect(
+                vi.mocked(fetchPullRequests).mock.calls[0][4]?.isValid()
+            ).toBe(false);
+            await applyAppDataMutation(PASSWORD, {
+                kind: 'set-sort',
+                sort: 'oldest',
+            });
+            pending.resolve(successfulFetch([pullRequest(1)]));
+            await Promise.all([a, b]);
+            expect(fetchPullRequests).toHaveBeenCalledTimes(2);
+            expect(
+                vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
+            ).toEqual([initial, next ?? undefined]);
+            expect(storedData.preferences?.sort).toBe('oldest');
+            expect(storedData.pullRequests).toEqual([pullRequest(2)]);
+            expect(storedData.oldPullRequests).toEqual([pullRequest(2)]);
+            expect(storedData.snapshotQuery).toBeUndefined();
+            expect(setBadgeText).toHaveBeenCalledExactlyOnceWith('1');
+            expect(save).not.toHaveBeenCalled();
+            expect(createNotification).not.toHaveBeenCalled();
+            expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ type: 'DATA_UPDATED' })
+            );
+        }
+    );
+
+    it('coalesces A to B to C, skipping queued B and retaining the original snapshot on C failure', async () => {
+        storedData = appData({
+            preferences: { customQuery: 'A' },
+            pullRequests: [pullRequest(7)],
+            oldPullRequests: [pullRequest(7)],
+            pendingNotificationPullRequestIds: [7],
+            lastSuccessfulRefreshAt: '2029-12-31T00:00:00.000Z',
+        });
+        const original = clone(storedData);
+        const pending = deferred<ReturnType<typeof successfulFetch>>();
+        vi.mocked(fetchPullRequests)
+            .mockReturnValueOnce(pending.promise)
+            .mockResolvedValueOnce({ status: 'failure' });
+        const a = checkPullRequests();
+        await vi.waitFor(() =>
+            expect(fetchPullRequests).toHaveBeenCalledOnce()
+        );
+        const b = checkPullRequests(true, 'B');
+        await vi.waitFor(() =>
+            expect(storedData.preferences?.customQuery).toBe('B')
+        );
+        const c = checkPullRequests(true, 'C');
+        await vi.waitFor(() =>
+            expect(storedData.preferences?.customQuery).toBe('C')
+        );
+        expect(fetch).toHaveBeenCalledOnce();
+        pending.resolve(successfulFetch([pullRequest(3)]));
+        await Promise.all([a, b, c]);
+        expect(
+            vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
+        ).toEqual(['A', 'C']);
+        expect(storedData).toEqual({
+            ...original,
+            preferences: { customQuery: 'C' },
+            snapshotQuery: 'A',
+        });
+        expect(setBadgeText).not.toHaveBeenCalled();
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(createNotification).not.toHaveBeenCalled();
+    });
+
+    it('rechecks A if B was superseded before the preference write could start', async () => {
+        const pending = deferred<ReturnType<typeof successfulFetch>>();
+        vi.mocked(fetchPullRequests)
+            .mockReturnValueOnce(pending.promise)
+            .mockResolvedValueOnce(successfulFetch([pullRequest(2)]));
+        const a = checkPullRequests(true, 'A');
+        await vi.waitFor(() =>
+            expect(fetchPullRequests).toHaveBeenCalledOnce()
+        );
+        const b = checkPullRequests(true, 'B');
+        const latest = checkPullRequests(true, 'A');
+        pending.resolve(successfulFetch([pullRequest(1)]));
+        await Promise.all([a, b, latest]);
+        expect(
+            vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
+        ).toEqual(['A', 'A']);
+        expect(storedData.pullRequests).toEqual([pullRequest(2)]);
+        expect(setBadgeText).toHaveBeenCalledOnce();
+    });
+
+    it('rejects a superseded snapshot at the final encryption guard and preserves a concurrent preference change', async () => {
+        const encrypting = deferred<void>();
+        const release = deferred<void>();
+        storedData = appData({
+            pullRequests: [pullRequest(7)],
+            preferences: { customQuery: 'A' },
+        });
+        vi.mocked(encryptAppData).mockImplementationOnce(
+            async (data, _password, beforeStore) => {
+                encrypting.resolve();
+                await release.promise;
+                beforeStore?.();
+                storedData = clone(data as AppData);
+            }
+        );
+        vi.mocked(fetchPullRequests)
+            .mockResolvedValueOnce(successfulFetch([pullRequest(1)]))
+            .mockResolvedValueOnce({
+                status: 'interrupted',
+                rateLimit: COOLDOWN,
+            });
+        const a = checkPullRequests();
+        await encrypting.promise;
+        const b = checkPullRequests(true, 'B');
+        const sort = applyAppDataMutation(PASSWORD, {
+            kind: 'set-sort',
+            sort: 'urgent',
+        });
+        release.resolve();
+        await Promise.all([a, b, sort]);
+        expect(storedData.preferences).toEqual({
+            customQuery: 'B',
+            sort: 'urgent',
+        });
+        expect(storedData.snapshotQuery).toBe('A');
+        expect(storedData.pullRequests).toEqual([pullRequest(7)]);
+        expect(storedData.lastSuccessfulRefreshAt).toBeUndefined();
+        expect(setBadgeText).not.toHaveBeenCalled();
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(persistGitHubRateLimitCooldown).toHaveBeenCalledExactlyOnceWith(
+            COOLDOWN
+        );
+    });
+
+    it('throttles equivalent requests but immediately accepts a different query and reset', async () => {
+        await checkPullRequests(true, 'A');
+        await checkPullRequests(true, 'A');
+        await checkPullRequests(true);
+        await checkPullRequests(true, 'B');
+        await checkPullRequests(true, null);
+        await checkPullRequests(true);
+        await checkPullRequests();
+        expect(
+            vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
+        ).toEqual(['A', 'B', undefined]);
+        expect(storedData.preferences?.customQuery).toBeUndefined();
+    });
+
+    it('saves a query under cooldown without associating it with the last dashboard snapshot', async () => {
+        storedData.pullRequests = [pullRequest(2)];
+        const original = clone(storedData);
+        vi.mocked(getActiveGitHubRateLimitCooldown).mockResolvedValue(COOLDOWN);
+        await checkPullRequests(true, 'B');
+        expect(storedData).toEqual({
+            ...original,
+            preferences: { ...original.preferences, customQuery: 'B' },
+            snapshotQuery: null,
+        });
+        await checkPullRequests(true, null);
+        expect(storedData).toEqual(original);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(clearGitHubRateLimitCooldown).not.toHaveBeenCalled();
+        expect(setBadgeText).not.toHaveBeenCalled();
+    });
+
+    it('invalidates active and waiting queries together on session teardown', async () => {
+        const pending = deferred<ReturnType<typeof successfulFetch>>();
+        vi.mocked(fetchPullRequests).mockReturnValueOnce(pending.promise);
+        const a = checkPullRequests(true, 'A');
+        await vi.waitFor(() =>
+            expect(fetchPullRequests).toHaveBeenCalledOnce()
+        );
+        const b = checkPullRequests(true, 'B');
+        await vi.waitFor(() =>
+            expect(storedData.preferences?.customQuery).toBe('B')
+        );
+        const original = clone(storedData);
+        invalidatePullRequestSession();
+        pending.resolve(successfulFetch([pullRequest(1)], COOLDOWN));
+        await Promise.all([a, b]);
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(storedData).toEqual(original);
+        expect(setBadgeText).not.toHaveBeenCalled();
+        expect(persistGitHubRateLimitCooldown).not.toHaveBeenCalled();
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(createNotification).not.toHaveBeenCalled();
     });
 
     it('starts a later refresh after successful in-flight cleanup', async () => {
