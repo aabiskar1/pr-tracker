@@ -462,14 +462,19 @@ The five-minute alarm checks PRs only when a session password is available or
 can be restored. Automatic and manual refreshes have additional in-memory
 throttles in `prManager.ts`.
 
-After a successful fetch, the manager stores the current PR snapshot, updates
-the badge, compares it with `oldPullRequests`, and records genuinely new,
-notification-eligible PR IDs. The same serialized mutation advances
-`oldPullRequests`, prunes pending IDs that are absent from the latest complete
-snapshot, and merges new IDs without duplication. This happens for every
-complete, trustworthy refresh, including when display is throttled, disabled
-by preference, or fails. Failed and cooldown-suppressed refreshes preserve both
-snapshots and the pending set.
+The manager commits the complete PR list, successful refresh time, comparison
+snapshot (`oldPullRequests`) and pending notification IDs in one guarded
+encrypted write before updating the badge, popup or notifications. For the
+same search, it prunes pending IDs that are no longer eligible and adds new
+discoveries once, even when display is disabled or throttled.
+
+A saved query change pauses replay. If `snapshotQuery` is still present at
+commit, the new results become a silent baseline. The write clears the marker
+and all pending IDs from the previous search, including overlaps. Returning to
+the original query before that commit keeps its baseline and pending IDs.
+Leading and trailing whitespace alone do not change snapshot ownership.
+Failed, interrupted, superseded and cooldown-suppressed checks leave the
+baseline and pending IDs intact.
 
 Reviewed-only discoveries advance the comparison snapshot without seeding
 pending notifications, including during first-run opt-in. Pending IDs that
@@ -485,22 +490,23 @@ latest encrypted current snapshot. It groups all still-relevant pending IDs in
 the existing notification format. Re-enabling notifications, restoring an
 authenticated remembered session, password unlock, and a successful refresh
 are safe replay opportunities; preference re-enablement does not require a
-GitHub request. Pending IDs are removed only after the browser notification API
-accepts the notification. Preference suppression, either throttle, API
+GitHub request. Delivery clears eligible IDs only after the browser notification
+API accepts the notification. Preference suppression, either throttle, API
 rejection, or session invalidation retains them for a later opportunity. Replay
 uses the active session generation, so a locked session cannot decrypt data,
 display, or commit delivery state. Hidden PRs remain eligible.
 
 First-run notifications are off unless the separate local flag is enabled.
-An empty historical comparison snapshot therefore does not seed pending replay
-state unless that flag opted into first-run delivery. New-PR notifications
-respect the encrypted notification preference. Error notifications can be
-forced for selected authentication/session failures. The notification helper
-reports displayed, preference-disabled, throttled, failed, and invalidated
-outcomes so only browser-accepted delivery clears pending state. Duplicate
-delivery is also limited by manager state and an in-memory key/time map in
-`notifications.ts`; those guards reset when the background context is
-restarted.
+A successful empty search counts as an established baseline, so the next
+eligible PR can trigger a notification. Without `lastSuccessfulRefreshAt`,
+a non-empty legacy comparison list still establishes a baseline. An empty
+legacy list with no success time follows the first-run preference.
+New-PR notifications respect the encrypted notification preference. Error
+notifications can be forced for selected authentication/session failures.
+The notification helper reports displayed, preference-disabled, throttled,
+failed and invalidated outcomes. The manager and notification helper both
+limit duplicate delivery in memory. Their throttles reset when the background
+context restarts.
 
 Full Reset is coordinated by the background context so it can first invalidate
 the active session and await queued encrypted-data mutations. It then removes
@@ -529,9 +535,9 @@ duplicates when touching that area.
 2. A new token is validated against GitHub and encrypted with the user's
    password. The popup sends the password/remember choice to the background.
 3. A popup action or periodic alarm asks `prManager` to refresh.
-4. `prManager` decrypts the token, fetches and normalizes GitHub PR data, encrypts
-   the new snapshot, updates the badge, evaluates notifications, and sends a
-   `DATA_UPDATED` or `SHOW_ERROR` runtime message.
+4. `prManager` decrypts the token and fetches GitHub PR data. On success it
+   commits the snapshot and notification state, updates the badge, sends
+   `DATA_UPDATED` and attempts pending delivery. Errors can send `SHOW_ERROR`.
 5. `usePullRequests` also watches encrypted storage changes. It decrypts the
    current data, merges separately stored hidden IDs, applies filters and sort
    order, and renders the dashboard.

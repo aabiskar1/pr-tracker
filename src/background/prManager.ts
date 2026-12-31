@@ -213,6 +213,13 @@ async function requireSessionPassword(
     return state.sessionPassword;
 }
 
+async function notifyOnFirstRun(): Promise<boolean> {
+    const pref = await browser.storage.local.get(
+        'prtracker-notify-on-first-run'
+    );
+    return pref['prtracker-notify-on-first-run'] === true;
+}
+
 async function runPullRequestCheck(
     job: InFlightRefresh,
     queryChanged: boolean,
@@ -360,15 +367,27 @@ async function runPullRequestCheck(
         if (!requests.cooldown) await clearGitHubRateLimitCooldown();
         assertRefreshSessionValid(refreshSession);
 
-        const refreshedData = await updateEncryptedAppData(
+        await updateEncryptedAppData(
             sessionPassword,
-            (appData) => {
+            async (appData) => {
                 if ((appData.preferences?.customQuery ?? null) !== job.query)
                     throw new Error('The saved search changed during refresh.');
+
+                const hidden = new Set(
+                    await decryptHiddenPrIds(sessionPassword)
+                );
+                assertRefreshSessionValid(refreshSession);
+                const comparison = uniquePRs.map((pr) =>
+                    hidden.has(pr.id) ? { ...pr, hidden: true } : pr
+                );
+                await advancePullRequestNotificationState(
+                    appData,
+                    comparison,
+                    notifyOnFirstRun
+                );
                 delete appData.snapshotQuery;
                 appData.pullRequests = uniquePRs;
                 appData.lastUpdated = new Date().toISOString();
-                // Commit the successful check together with its complete PR snapshot.
                 appData.lastSuccessfulRefreshAt = appData.lastUpdated;
             },
             { isValid: refreshSession.isValid }
@@ -402,70 +421,6 @@ async function runPullRequestCheck(
             console.log(
                 'Could not send DATA_UPDATED message (popup may be closed)'
             );
-        }
-
-        // Handle notifications - check for new PRs
-        const oldPrs = refreshedData.oldPullRequests ?? [];
-
-        // Compare old and current PRs for new ones
-        const oldPrIds = new Set(oldPrs.map((pr) => pr.id));
-        const newPrs = uniquePRs.filter((pr) => !oldPrIds.has(pr.id));
-
-        // Merge hidden status from decoupled storage (source of truth)
-        let hiddenPrIds = new Set<number>();
-        try {
-            const ids = await decryptHiddenPrIds(sessionPassword);
-            assertRefreshSessionValid(refreshSession);
-            if (ids && ids.length > 0) {
-                hiddenPrIds = new Set(ids);
-            }
-        } catch (error) {
-            if (isRefreshSessionInvalidated(error, refreshSession)) {
-                throw error;
-            }
-            console.error(
-                'Failed to load hidden PR IDs from secure storage:',
-                error
-            );
-        }
-
-        uniquePRs.forEach((pr) => {
-            if (hiddenPrIds.has(pr.id)) {
-                pr.hidden = true;
-            }
-        });
-
-        // Determine whether to notify on first run if enabled
-        let notifyOnFirstRun = false;
-        if (oldPrs.length === 0 && newPrs.length === uniquePRs.length) {
-            // Check preference flag (default false)
-            const pref = await browser.storage.local.get(
-                'prtracker-notify-on-first-run'
-            );
-            assertRefreshSessionValid(refreshSession);
-            notifyOnFirstRun = pref['prtracker-notify-on-first-run'] === true;
-        }
-
-        try {
-            await advancePullRequestNotificationState(
-                sessionPassword,
-                uniquePRs,
-                notifyOnFirstRun,
-                refreshSession
-            );
-            assertRefreshSessionValid(refreshSession);
-            console.log(
-                'Updated oldPullRequests and pending notification state in encrypted storage'
-            );
-        } catch (error) {
-            if (isRefreshSessionInvalidated(error, refreshSession)) {
-                throw error;
-            }
-            console.error(
-                'Failed to update oldPullRequests and pending notification state:',
-                error
-            );
-            return;
         }
 
         await replayPendingPullRequestNotifications(

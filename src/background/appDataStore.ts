@@ -148,7 +148,10 @@ export async function saveCustomQuery(
             if (previous === query) return;
             changed = true;
             if (data.snapshotQuery === undefined) data.snapshotQuery = previous;
-            if (data.snapshotQuery === query) delete data.snapshotQuery;
+            // Preserve the user's text, but padding around the search doesn't
+            // change which result owns the notification baseline.
+            if (data.snapshotQuery?.trim() === query?.trim())
+                delete data.snapshotQuery;
             if (query === null) delete data.preferences.customQuery;
             else data.preferences.customQuery = query;
         },

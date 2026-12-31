@@ -11,6 +11,7 @@ import {
     decryptAppData,
     encryptAppData,
 } from '../../src/services/secureStorage';
+import type { RefreshSessionContext } from '../../src/background/refreshSession';
 import type { AppData, PullRequest } from '../../src/types';
 
 vi.mock('../../src/services/secureStorage', () => ({
@@ -72,6 +73,24 @@ const session = () => {
     };
 };
 
+function commitNotificationState(
+    password: string,
+    current: PullRequest[],
+    notifyOnFirstRun: boolean,
+    context: RefreshSessionContext
+) {
+    return updateEncryptedAppData(
+        password,
+        (data) =>
+            advancePullRequestNotificationState(
+                data,
+                current,
+                async () => notifyOnFirstRun
+            ),
+        { isValid: context.isValid }
+    );
+}
+
 describe('durable pending PR notification replay', () => {
     let storedData: AppData;
 
@@ -124,7 +143,7 @@ describe('durable pending PR notification replay', () => {
         };
         const current = [pullRequest(1), historical, relevant];
         storedData.pullRequests = current;
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             current,
             true,
@@ -134,7 +153,7 @@ describe('durable pending PR notification replay', () => {
         expect(storedData.pendingNotificationPullRequestIds).toEqual([3]);
         // A later new request for a historically reviewed PR is relevant again.
         historical.discoverySources = ['reviewed', 'review-requested'];
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             current,
             false,
@@ -160,7 +179,7 @@ describe('durable pending PR notification replay', () => {
         const current: PullRequest[] = [
             { ...pullRequest(2), discoverySources: ['reviewed'] },
         ];
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             current,
             true,
@@ -178,7 +197,7 @@ describe('durable pending PR notification replay', () => {
         });
         const operation = session();
 
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             [pullRequest(1), pullRequest(2)],
             false,
@@ -195,7 +214,7 @@ describe('durable pending PR notification replay', () => {
         const operation = session();
         vi.mocked(createNotification).mockResolvedValueOnce('disabled');
 
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             current,
             false,
@@ -219,12 +238,7 @@ describe('durable pending PR notification replay', () => {
         );
 
         await expect(
-            advancePullRequestNotificationState(
-                PASSWORD,
-                current,
-                false,
-                operation.context
-            )
+            commitNotificationState(PASSWORD, current, false, operation.context)
         ).rejects.toThrow('storage unavailable');
 
         expect(createNotification).not.toHaveBeenCalled();
@@ -236,7 +250,7 @@ describe('durable pending PR notification replay', () => {
         vi.mocked(createNotification).mockResolvedValue('disabled');
 
         storedData.pullRequests = [pullRequest(1), pullRequest(2)];
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             [pullRequest(1), pullRequest(2)],
             false,
@@ -251,7 +265,7 @@ describe('durable pending PR notification replay', () => {
             pullRequest(2),
             pullRequest(3, true),
         ];
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             [pullRequest(1), pullRequest(2), pullRequest(3, true)],
             false,
@@ -293,7 +307,7 @@ describe('durable pending PR notification replay', () => {
         });
         const operation = session();
 
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             [pullRequest(1)],
             false,
@@ -330,7 +344,7 @@ describe('durable pending PR notification replay', () => {
         storedData = appData({ pendingNotificationPullRequestIds: [2] });
         const operation = session();
 
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             [pullRequest(1), pullRequest(2, true)],
             false,
@@ -446,7 +460,7 @@ describe('durable pending PR notification replay', () => {
         });
         const operation = session();
 
-        await advancePullRequestNotificationState(
+        await commitNotificationState(
             PASSWORD,
             [pullRequest(1)],
             true,

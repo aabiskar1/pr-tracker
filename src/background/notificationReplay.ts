@@ -22,44 +22,42 @@ let replayQueue: Promise<void> = Promise.resolve();
 
 const uniqueIds = (ids: number[]): number[] => Array.from(new Set(ids));
 
+// Compare against the same encrypted state that owns the last complete result.
+// Call before replacing the snapshot, its query marker or its success time.
 export async function advancePullRequestNotificationState(
-    password: string,
+    appData: AppData,
     currentPullRequests: PullRequest[],
-    notifyOnFirstRun: boolean,
-    refreshSession: RefreshSessionContext
-): Promise<AppData> {
+    notifyOnFirstRun: () => Promise<boolean>
+): Promise<void> {
+    const previous = appData.oldPullRequests ?? [];
+    appData.oldPullRequests = currentPullRequests;
+
+    if (appData.snapshotQuery !== undefined) {
+        // Even overlapping IDs belonged to the previous search's pending set.
+        appData.pendingNotificationPullRequestIds = [];
+        return;
+    }
+
     const eligiblePRs = currentPullRequests.filter((pr) => !isReviewedOnly(pr));
     const currentIds = new Set(eligiblePRs.map((pr) => pr.id));
-
-    return updateEncryptedAppData(
-        password,
-        (appData) => {
-            const oldPullRequests = appData.oldPullRequests ?? [];
-            const oldById = new Map(oldPullRequests.map((pr) => [pr.id, pr]));
-            const newIds = eligiblePRs
-                .filter(
-                    (pr) =>
-                        !oldById.has(pr.id) ||
-                        isReviewedOnly(oldById.get(pr.id)!)
-                )
-                .map((pr) => pr.id);
-            const isFirstRun =
-                oldPullRequests.length === 0 &&
-                newIds.length === eligiblePRs.length;
-            const eligibleNewIds =
-                !isFirstRun || notifyOnFirstRun ? newIds : [];
-            const relevantPendingIds = (
-                appData.pendingNotificationPullRequestIds ?? []
-            ).filter((id) => currentIds.has(id));
-
-            appData.oldPullRequests = currentPullRequests;
-            appData.pendingNotificationPullRequestIds = uniqueIds([
-                ...relevantPendingIds,
-                ...eligibleNewIds,
-            ]);
-        },
-        { isValid: refreshSession.isValid }
+    const pending = (appData.pendingNotificationPullRequestIds ?? []).filter(
+        (id) => currentIds.has(id)
     );
+    // An empty successful search is a baseline too. Older records may only
+    // have the comparison list, without a successful refresh timestamp.
+    if (
+        appData.lastSuccessfulRefreshAt ||
+        previous.length > 0 ||
+        (await notifyOnFirstRun())
+    ) {
+        const previouslyEligible = new Set(
+            previous.filter((pr) => !isReviewedOnly(pr)).map((pr) => pr.id)
+        );
+        for (const id of currentIds) {
+            if (!previouslyEligible.has(id)) pending.push(id);
+        }
+    }
+    appData.pendingNotificationPullRequestIds = uniqueIds(pending);
 }
 
 async function runPendingNotificationReplay(
