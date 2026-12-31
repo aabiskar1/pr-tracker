@@ -123,6 +123,7 @@ function AuthenticatedDashboard({
         pullRequests,
         filteredPRs,
         lastSuccessfulRefreshAt,
+        previousQueryResults,
         searchTerm,
         isLoading: isPRLoading,
         isHydrating,
@@ -170,6 +171,7 @@ function AuthenticatedDashboard({
             isHydrating={isHydrating}
             isLoading={isPRLoading}
             refreshPullRequests={refreshPullRequests}
+            previousQueryResults={previousQueryResults}
             lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
             handleSignOut={handleSignOut}
             filterState={filterState}

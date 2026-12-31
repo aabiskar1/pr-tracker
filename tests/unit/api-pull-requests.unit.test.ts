@@ -53,7 +53,7 @@ const successfulSupportingResponse = (url: string): Response => {
 
 const expectSuccessfulPullRequests = (result: PullRequestFetchResult) => {
     expect(result.status).toBe('success');
-    if (result.status === 'failure') {
+    if (result.status !== 'success') {
         throw new Error('Expected a successful pull-request search');
     }
     return result.pullRequests;
@@ -344,7 +344,9 @@ describe('fetchPullRequests search and transformation behavior', () => {
                 ).toBe(true);
                 expect(urls.filter((url) => url === prUrl(1))).toHaveLength(1);
             } else {
-                expect(result.status).toBe('failure');
+                expect(result.status).toBe(
+                    outcome === 'rate-limit' ? 'interrupted' : 'failure'
+                );
                 expect(urls.every(isSearchUrl)).toBe(true);
                 if (outcome === 'rate-limit')
                     expect(result).toHaveProperty('rateLimit');
@@ -463,7 +465,7 @@ describe('fetchPullRequests search and transformation behavior', () => {
                 createNotificationMock()
             )
         ).resolves.toEqual({
-            status: 'failure',
+            status: 'interrupted',
             rateLimit: {
                 classification: 'primary',
                 nextAllowedAt: reset,
@@ -748,7 +750,7 @@ describe('fetchPullRequests search and transformation behavior', () => {
                 createNotificationMock()
             )
         ).resolves.toEqual({
-            status: 'failure',
+            status: 'interrupted',
             rateLimit: {
                 classification: 'secondary',
                 nextAllowedAt: now.getTime() + 90_000,
@@ -804,7 +806,7 @@ describe('fetchPullRequests search and transformation behavior', () => {
         ).toBe(false);
     });
 
-    it('keeps required-detail failure semantics when another PR has an optional rate limit', async () => {
+    it('reports an interruption with cooldown when a detail 503 accompanies a review 429', async () => {
         installFetch((url) => {
             if (isSearchUrl(url)) {
                 return searchResponse([searchItem(50), searchItem(51)]);
@@ -839,6 +841,13 @@ describe('fetchPullRequests search and transformation behavior', () => {
                 'is:pr org:acme',
                 createNotificationMock()
             )
-        ).resolves.toEqual({ status: 'failure' });
+        ).resolves.toEqual({
+            status: 'interrupted',
+            rateLimit: {
+                classification: 'secondary',
+                deadlineSource: 'retry-after',
+                nextAllowedAt: expect.any(Number),
+            },
+        });
     });
 });

@@ -3,7 +3,8 @@ export type GitHubRateLimitClassification = 'primary' | 'secondary' | 'generic';
 export type GitHubRateLimitDeadlineSource =
     | 'retry-after'
     | 'reset'
-    | 'secondary-fallback';
+    | 'secondary-fallback'
+    | 'primary-fallback';
 
 export type GitHubRateLimitCooldown = {
     classification: GitHubRateLimitClassification;
@@ -25,7 +26,7 @@ export function selectLatestGitHubRateLimitCooldown(
     );
 }
 
-const SECONDARY_FALLBACK_MS = 60 * 1000;
+const FALLBACK_MS = 60 * 1000;
 const MAX_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 const isSensibleFutureTimestamp = (value: number, now: number): boolean =>
@@ -88,12 +89,8 @@ export function deriveGitHubRateLimitCooldown(
     const reset = isExhausted
         ? parseReset(response.headers.get('x-ratelimit-reset'), now)
         : null;
-    const fallback =
-        classification === 'secondary' || classification === 'generic'
-            ? now + SECONDARY_FALLBACK_MS
-            : null;
-    const nextAllowedAt = retryAfter ?? reset ?? fallback;
-    if (!nextAllowedAt) return null;
+    // Missing or unusable reset headers must not disable the shared stop.
+    const nextAllowedAt = retryAfter ?? reset ?? now + FALLBACK_MS;
 
     const resource = response.headers.get('x-ratelimit-resource')?.trim();
 
@@ -104,7 +101,9 @@ export function deriveGitHubRateLimitCooldown(
             ? 'retry-after'
             : reset
               ? 'reset'
-              : 'secondary-fallback',
+              : classification === 'primary'
+                ? 'primary-fallback'
+                : 'secondary-fallback',
         ...(resource ? { resource } : {}),
     };
 }

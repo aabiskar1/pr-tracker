@@ -56,12 +56,6 @@ const AppDataMutationSchema = z.discriminatedUnion('kind', [
         .strict(),
     z
         .object({
-            kind: z.literal('set-custom-query'),
-            customQuery: z.string().nullable(),
-        })
-        .strict(),
-    z
-        .object({
             kind: z.literal('set-hidden'),
             id: z.number().int().nonnegative(),
             hidden: z.boolean(),
@@ -138,6 +132,31 @@ export function waitForAppDataMutations(): Promise<void> {
     return mutationQueue;
 }
 
+// Save the selection independently of network success. Retain the identity of
+// the last complete result across multiple failed changes and worker restarts.
+export async function saveCustomQuery(
+    password: string,
+    query: string | null,
+    isValid: () => boolean
+): Promise<boolean> {
+    let changed = false;
+    await updateEncryptedAppData(
+        password,
+        (data) => {
+            data.preferences ??= {};
+            const previous = data.preferences.customQuery ?? null;
+            if (previous === query) return;
+            changed = true;
+            if (data.snapshotQuery === undefined) data.snapshotQuery = previous;
+            if (data.snapshotQuery === query) delete data.snapshotQuery;
+            if (query === null) delete data.preferences.customQuery;
+            else data.preferences.customQuery = query;
+        },
+        { isValid, shouldWrite: () => changed }
+    );
+    return changed;
+}
+
 export function applyAppDataMutation(
     password: string,
     mutation: AppDataMutation
@@ -175,13 +194,6 @@ export function applyAppDataMutation(
                 break;
             case 'set-notifications-enabled':
                 data.preferences.notificationsEnabled = mutation.enabled;
-                break;
-            case 'set-custom-query':
-                if (mutation.customQuery === null) {
-                    delete data.preferences.customQuery;
-                } else {
-                    data.preferences.customQuery = mutation.customQuery;
-                }
                 break;
             case 'set-hidden': {
                 const hiddenIds = new Set(await decryptHiddenPrIds(password));

@@ -90,7 +90,7 @@ const runScenario = async (scenario: Scenario = {}) => {
     );
 
     expect(result.status).toBe('success');
-    if (result.status === 'failure') {
+    if (result.status !== 'success') {
         throw new Error('Expected a successful pull-request search');
     }
     expect(result.pullRequests).toHaveLength(1);
@@ -187,8 +187,7 @@ describe('fetchPullRequests review-status reduction', () => {
 
         expect(pullRequest.review_status).toBe('pending');
         expect(console.error).toHaveBeenCalledWith(
-            'Error fetching review status:',
-            expect.any(TypeError)
+            'Error fetching review status'
         );
     });
 });
@@ -467,10 +466,7 @@ describe('fetchPullRequests CI-status reduction', () => {
         });
 
         expect(pullRequest.ci_status).toBe('unknown');
-        expect(console.error).toHaveBeenCalledWith(
-            'Error fetching CI status:',
-            expect.any(TypeError)
-        );
+        expect(console.error).toHaveBeenCalledWith('Error fetching CI status');
     });
 });
 
@@ -488,7 +484,7 @@ describe('fetchPullRequests optional rate-limit aggregation', () => {
         vi.restoreAllMocks();
     });
 
-    it('selects the latest cooldown while completing every PR work unit', async () => {
+    it('selects the latest cooldown and keeps both validated identities when only optional work stops', async () => {
         const requestedDetails: number[] = [];
         const reset = new Date('2030-06-07T08:14:10.000Z').getTime();
 
@@ -546,7 +542,7 @@ describe('fetchPullRequests optional rate-limit aggregation', () => {
         );
 
         expect(result.status).toBe('success');
-        if (result.status === 'failure') throw new Error('Expected success');
+        if (result.status !== 'success') throw new Error('Expected success');
         expect(result.pullRequests.map(({ id }) => id)).toEqual([1, 2]);
         expect(requestedDetails).toEqual([1, 2]);
         expect(result.rateLimit).toEqual({

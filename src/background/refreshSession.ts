@@ -1,5 +1,8 @@
+import type { GitHubRequests } from './githubRequests';
+
 export type RefreshSessionContext = {
     signal: AbortSignal;
+    requests?: GitHubRequests;
     isValid: () => boolean;
 };
 

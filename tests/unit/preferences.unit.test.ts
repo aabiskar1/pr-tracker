@@ -534,9 +534,8 @@ describe('usePullRequests preference persistence', () => {
         vi.mocked(browser.runtime.sendMessage).mockImplementation(
             async (message) => {
                 const typedMessage = message as Record<string, unknown>;
-                if (typedMessage.type === 'UPDATE_APP_DATA') {
+                if (typedMessage.type === 'CHECK_PRS') {
                     storageListener(encryptedAppDataChange(1));
-                } else if (typedMessage.type === 'CHECK_PRS') {
                     storageListener(encryptedAppDataChange(2));
                 }
                 return true;
@@ -545,13 +544,11 @@ describe('usePullRequests preference persistence', () => {
 
         await preferences.handleSaveCustomQuery();
 
-        expect(hookHarness.setters[5]).toHaveBeenCalledWith(query);
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[5]).toHaveBeenCalledWith(query)
+        );
         expect(hookHarness.setters[7]).toHaveBeenCalledWith(true);
-        expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
-            type: 'UPDATE_APP_DATA',
-            mutation: { kind: 'set-custom-query', customQuery: query },
-        });
-        expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
             type: 'CHECK_PRS',
             password: PASSWORD,
             manual: true,
@@ -567,10 +564,7 @@ describe('usePullRequests preference persistence', () => {
     });
 
     it('removes a custom query from encrypted preferences and requests the default searches', async () => {
-        const stored = appData({
-            customQuery: 'is:pr org:acme',
-            notificationsEnabled: false,
-        });
+        const stored = appData({ notificationsEnabled: false });
         vi.mocked(decryptAppData).mockResolvedValue(stored);
         const preferences = renderPreferences({
             5: 'is:pr org:acme',
@@ -578,22 +572,21 @@ describe('usePullRequests preference persistence', () => {
             7: true,
         });
 
+        const { storageListener } = activateReloadListeners();
         await preferences.handleResetCustomQuery();
-
-        expect(hookHarness.setters[5]).toHaveBeenCalledWith('');
+        storageListener(encryptedAppDataChange(1));
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[5]).toHaveBeenCalledWith('')
+        );
         expect(hookHarness.setters[6]).toHaveBeenCalledWith('');
         expect(hookHarness.setters[7]).toHaveBeenCalledWith(false);
-        expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
-            type: 'UPDATE_APP_DATA',
-            mutation: { kind: 'set-custom-query', customQuery: null },
-        });
-        expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+        expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
             type: 'CHECK_PRS',
             password: PASSWORD,
             manual: true,
             customQuery: null,
         });
-        expect(decryptAppData).not.toHaveBeenCalled();
+        expect(decryptAppData).toHaveBeenCalledOnce();
         expect(hookHarness.setters[2].mock.calls).toEqual([[true], [false]]);
     });
 
@@ -643,13 +636,17 @@ describe('usePullRequests preference persistence', () => {
             ]);
             expect(browser.runtime.sendMessage).toHaveBeenCalledTimes(1);
             expect(hookHarness.setters[2].mock.calls).toEqual([[true]]);
-            expect(hookHarness.setters[5].mock.calls).toEqual(
-                action === 'handleSaveCustomQuery'
-                    ? [['is:pr org:octo']]
+            expect(hookHarness.setters[5]).not.toHaveBeenCalled();
+            expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+                type: 'CHECK_PRS',
+                manual: true,
+                password: PASSWORD,
+                ...(action === 'handleSaveCustomQuery'
+                    ? { customQuery: 'is:pr org:octo' }
                     : action === 'handleResetCustomQuery'
-                      ? [['']]
-                      : []
-            );
+                      ? { customQuery: null }
+                      : {}),
+            });
             completion.resolve(true);
             await first;
             expect(hookHarness.setters[2].mock.calls).toEqual([
@@ -685,11 +682,10 @@ describe('usePullRequests preference persistence', () => {
         );
         const save = preferences.handleSaveCustomQuery();
         expect(browser.runtime.sendMessage).toHaveBeenLastCalledWith({
-            type: 'UPDATE_APP_DATA',
-            mutation: {
-                kind: 'set-custom-query',
-                customQuery: 'is:pr org:octo',
-            },
+            type: 'CHECK_PRS',
+            manual: true,
+            password: PASSWORD,
+            customQuery: 'is:pr org:octo',
         });
         retireSession();
         write.resolve(true);
@@ -764,17 +760,17 @@ describe('usePullRequests preference persistence', () => {
 
     it('clears loading and keeps custom-query controls usable when refresh messaging rejects', async () => {
         const query = 'is:pr org:acme label:urgent';
-        vi.mocked(browser.runtime.sendMessage)
-            .mockResolvedValueOnce(true)
-            .mockRejectedValueOnce(new Error('background unavailable'));
+        vi.mocked(browser.runtime.sendMessage).mockRejectedValueOnce(
+            new Error('background unavailable')
+        );
         const preferences = renderPreferences({ 6: query });
 
         await expect(
             preferences.handleSaveCustomQuery()
         ).resolves.toBeUndefined();
 
-        expect(hookHarness.setters[5]).toHaveBeenCalledWith(query);
-        expect(hookHarness.setters[7]).toHaveBeenCalledWith(true);
+        expect(hookHarness.setters[5]).not.toHaveBeenCalled();
+        expect(hookHarness.setters[7]).not.toHaveBeenCalled();
         expect(hookHarness.setters[9]).toHaveBeenCalledWith(
             'Unable to update the custom query. Please try again.'
         );

@@ -8,7 +8,8 @@ import type { AppData } from '../types';
 import { fetchPullRequests, handleApiError } from './api';
 import { createNotification, setBadgeText } from './notifications';
 import { state, constants } from './state';
-import { updateEncryptedAppData } from './appDataStore';
+import { GitHubRequests } from './githubRequests';
+import { saveCustomQuery, updateEncryptedAppData } from './appDataStore';
 import { createDetailCache, type DetailCache } from './detailCache';
 import {
     clearGitHubRateLimitCooldown,
@@ -29,6 +30,9 @@ import {
 type InFlightRefresh = {
     controller: AbortController;
     generation: number;
+    manual: boolean;
+    query: string | null | undefined;
+    requests: GitHubRequests;
     promise: Promise<void>;
 };
 
@@ -49,9 +53,7 @@ export function activatePullRequestSession(): void {
     state.sessionGeneration += 1;
     state.sessionLocked = false;
     retireInFlightRefresh();
-    state.lastRefreshTime = 0;
-    delete (globalThis as { _prTrackerLastManual?: number })
-        ._prTrackerLastManual;
+    resetRefreshThrottles();
 }
 
 export function invalidatePullRequestSession(): void {
@@ -68,22 +70,23 @@ export function resetPullRequestManagerStateForTests(): boolean {
 }
 
 export function resetPullRequestManagerStateAfterAccountReset(): void {
-    state.lastRefreshTime = 0;
+    resetRefreshThrottles();
     state.lastNewPRNotificationTime = 0;
-    delete (globalThis as { _prTrackerLastManual?: number })
-        ._prTrackerLastManual;
 }
 
-// Helper function to check if we should refresh
-function shouldRefresh(): { shouldRefresh: boolean; remainingMs: number } {
-    const now = Date.now();
-    const elapsed = now - state.lastRefreshTime;
-    const remainingMs = constants.REFRESH_INTERVAL - elapsed;
-    if (elapsed >= constants.REFRESH_INTERVAL) {
-        state.lastRefreshTime = now;
-        return { shouldRefresh: true, remainingMs: 0 };
-    }
-    return { shouldRefresh: false, remainingMs: Math.max(0, remainingMs) };
+// Keep the popup/manual and periodic throttles independent. A change of
+// search invalidates both, but never overrides a GitHub cooldown.
+function resetRefreshThrottles(): void {
+    state.lastRefreshTime = 0;
+    delete manualThrottle._prTrackerLastManual;
+}
+
+const manualThrottle = globalThis as { _prTrackerLastManual?: number };
+
+function isThrottled(manual: boolean): boolean {
+    return manual
+        ? Date.now() - (manualThrottle._prTrackerLastManual ?? 0) < 4000
+        : Date.now() - state.lastRefreshTime < constants.REFRESH_INTERVAL;
 }
 
 export function checkPullRequests(
@@ -96,45 +99,127 @@ export function checkPullRequests(
     }
 
     const generation = state.sessionGeneration;
-    if (inFlightRefresh?.generation === generation) {
-        console.log('PR check already in progress, reusing it...');
-        return inFlightRefresh.promise;
+    const previous = inFlightRefresh;
+    // An omitted query follows the latest selection. Null explicitly selects
+    // the default dashboard. Resolve implicit queries before the first GET.
+    if (
+        previous?.generation === generation &&
+        (customQueryFromMsg === undefined ||
+            previous.query === customQueryFromMsg)
+    ) {
+        previous.manual ||= isManualRefresh;
+        return previous.promise;
     }
 
-    const controller = new AbortController();
-    const refreshSession: RefreshSessionContext = {
+    const controller = previous?.controller ?? new AbortController();
+    const requests = new GitHubRequests();
+    const sessionIsCurrent = () =>
+        state.sessionGeneration === generation && !state.sessionLocked;
+    const refreshSession = {
         signal: controller.signal,
-        isValid: () =>
-            state.sessionGeneration === generation && !state.sessionLocked,
+        isValid: () => sessionIsCurrent() && inFlightRefresh === job,
+        requests,
+    };
+    const job: InFlightRefresh = {
+        controller,
+        generation,
+        manual: isManualRefresh,
+        query: customQueryFromMsg,
+        requests,
+        // Defer until the new owner is visible to the storage and request guards.
+        promise: Promise.resolve()
+            .then(() =>
+                coordinateRefresh(
+                    job,
+                    previous,
+                    refreshSession,
+                    sessionIsCurrent
+                )
+            )
+            .finally(() => {
+                if (inFlightRefresh === job) {
+                    inFlightRefresh = null;
+                    state.isCheckingPRs = false;
+                }
+            }),
     };
     state.isCheckingPRs = true;
-    const operation = runPullRequestCheck(
-        isManualRefresh,
-        customQueryFromMsg,
-        refreshSession
-    ).catch((error) => {
-        if (isRefreshSessionInvalidated(error, refreshSession)) {
-            console.log('PR check stopped because its session was invalidated');
-            return;
-        }
-        throw error;
-    });
-    const trackedOperation = operation.finally(() => {
-        if (inFlightRefresh?.promise === trackedOperation) {
-            inFlightRefresh = null;
-            state.isCheckingPRs = false;
-        }
-    });
-    inFlightRefresh = { controller, generation, promise: trackedOperation };
-    return trackedOperation;
+    inFlightRefresh = job;
+    return job.promise;
+}
+
+async function coordinateRefresh(
+    job: InFlightRefresh,
+    previous: InFlightRefresh | null,
+    session: RefreshSessionContext,
+    sessionIsCurrent: () => boolean
+): Promise<void> {
+    const started = performance.now();
+    const { requests, query } = job;
+    try {
+        // Save the preference immediately, but wait for the previous job's
+        // cooldown even if this write fails or a third selection retires us.
+        const [prior, saved] = await Promise.allSettled([
+            previous?.promise,
+            query === undefined
+                ? false
+                : requireSessionPassword(session).then((password) =>
+                      saveCustomQuery(password, query, session.isValid)
+                  ),
+        ]);
+        assertRefreshSessionValid(session);
+        if (saved.status === 'rejected') throw saved.reason;
+        if (prior.status === 'rejected' && previous?.requests.cooldown)
+            throw prior.reason;
+
+        // A rapid A → B → A can retire B before its preference write.
+        const replacedQuery =
+            previous?.query !== undefined && previous.query !== query;
+        await runPullRequestCheck(job, saved.value || replacedQuery, session);
+    } catch (error) {
+        if (!isRefreshSessionInvalidated(error, session)) throw error;
+        requests.outcome = 'cancelled';
+    } finally {
+        // A query change revokes publication, not the account's cooldown.
+        await requests.settle();
+        if (sessionIsCurrent() && requests.cooldown)
+            await persistGitHubRateLimitCooldown(requests.cooldown);
+        console.debug('PR refresh', {
+            outcome: requests.outcome,
+            durationMs: Math.round(performance.now() - started),
+            counts: requests.counts,
+            remaining: requests.remaining,
+            completed: requests.completed,
+            unstarted: requests.unstarted,
+            cooldown: requests.cooldown?.classification,
+        });
+    }
+}
+
+async function requireSessionPassword(
+    refreshSession: RefreshSessionContext
+): Promise<string> {
+    assertRefreshSessionValid(refreshSession);
+    if (!state.sessionPassword) {
+        const data = await browser.storage.session.get(['sessionPassword']);
+        assertRefreshSessionValid(refreshSession);
+        if (typeof data.sessionPassword === 'string')
+            state.sessionPassword = data.sessionPassword;
+    }
+    if (!state.sessionPassword)
+        throw new Error(
+            'Session expired or password missing. Please sign in again.'
+        );
+    return state.sessionPassword;
 }
 
 async function runPullRequestCheck(
-    isManualRefresh: boolean,
-    customQueryFromMsg: string | null | undefined,
+    job: InFlightRefresh,
+    queryChanged: boolean,
     refreshSession: RefreshSessionContext
 ): Promise<void> {
     const refreshStarted = performance.now();
+    const { requests } = job;
     let detailCache: DetailCache | undefined;
     console.log('Starting PR check');
     const sessionNotification = (
@@ -154,8 +239,10 @@ async function runPullRequestCheck(
 
     const activeCooldown = await getActiveGitHubRateLimitCooldown();
     assertRefreshSessionValid(refreshSession);
+    if (queryChanged) resetRefreshThrottles();
+    requests.outcome = 'suppressed';
     if (activeCooldown) {
-        if (isManualRefresh) {
+        if (job.manual) {
             const resetTime = formatGitHubCooldownTime(
                 activeCooldown.nextAllowedAt
             );
@@ -167,105 +254,43 @@ async function runPullRequestCheck(
         return;
     }
 
-    // Additional rate limiting: prevent too frequent checks; throttle manual refreshes too
-    if (!isManualRefresh && Date.now() - state.lastRefreshTime < 10000) {
-        console.log('PR check rate limited - too soon since last AUTO check');
-        return;
-    }
-    if (isManualRefresh) {
-        const now = Date.now();
-        // Initialize lastManualRefresh if not present (module-level var)
-        const globalScope = globalThis as unknown as {
-            _prTrackerLastManual: number;
-        };
-        if (typeof globalScope._prTrackerLastManual === 'undefined') {
-            globalScope._prTrackerLastManual = 0;
-        }
-        const since = now - globalScope._prTrackerLastManual;
-        if (since < 4000) {
-            console.log(
-                `Manual refresh throttled (${since}ms since last manual). Wait briefly before refreshing again.`
-            );
-            return;
-        }
-        globalScope._prTrackerLastManual = now;
-    }
+    if (isThrottled(job.manual)) return;
 
     try {
-        assertRefreshSessionValid(refreshSession);
-        // Only proceed if we have the password or can get it from session storage
-        if (!state.sessionPassword) {
-            const data = (await browser.storage.session.get([
-                'sessionPassword',
-            ])) as Record<string, unknown>;
+        let sessionPassword: string;
+        try {
+            sessionPassword = await requireSessionPassword(refreshSession);
+        } catch {
             assertRefreshSessionValid(refreshSession);
-            if (
-                data.sessionPassword &&
-                typeof data.sessionPassword === 'string'
-            ) {
-                state.sessionPassword = data.sessionPassword;
-            } else {
-                console.log(
-                    'No session password available, cannot decrypt token'
-                );
-                // Notify user about missing session
-                const errorMsg =
-                    'Session expired or password missing. Please sign in again.';
-                await createNotification(
-                    undefined,
-                    {
-                        type: 'basic',
-                        iconUrl: constants.NOTIFICATION_ICON,
-                        title: 'PR Tracker Error',
-                        message: errorMsg,
-                    },
-                    true,
-                    refreshSession
-                ); // Force show session errors
-                assertRefreshSessionValid(refreshSession);
-                browser.runtime.sendMessage({
-                    type: 'SHOW_ERROR',
-                    message: errorMsg,
-                });
-                return;
-            }
-        }
-
-        // Continue only if enough time has passed since last refresh
-        if (!isManualRefresh) {
-            const refreshResult = shouldRefresh();
-            if (!refreshResult.shouldRefresh) {
-                const seconds = Math.ceil(refreshResult.remainingMs / 1000);
-                console.log(
-                    `Skipping refresh - too soon since last refresh (remaining: ${seconds}s)`
-                );
-                return;
-            }
-        }
-
-        // Get the securely stored token
-        if (!state.sessionPassword) {
-            const errorMsg = 'Session password missing. Please sign in again.';
-            await createNotification(
+            const message =
+                'Session expired or password missing. Please sign in again.';
+            await sessionNotification(
                 undefined,
                 {
                     type: 'basic',
                     iconUrl: constants.NOTIFICATION_ICON,
                     title: 'PR Tracker Error',
-                    message: errorMsg,
+                    message,
                 },
-                true,
-                refreshSession
-            ); // Force show session errors
+                true
+            );
             assertRefreshSessionValid(refreshSession);
-            browser.runtime.sendMessage({
-                type: 'SHOW_ERROR',
-                message: errorMsg,
-            });
+            browser.runtime.sendMessage({ type: 'SHOW_ERROR', message });
             return;
         }
+        assertRefreshSessionValid(refreshSession);
 
-        const sessionPassword = state.sessionPassword;
+        if (job.query === undefined) {
+            const appData = await decryptAppData<AppData>(sessionPassword);
+            assertRefreshSessionValid(refreshSession);
+            if (appData === null)
+                throw new Error('Failed to load saved search.');
+            job.query = appData.preferences?.customQuery ?? null;
+        }
+        // Commit the throttle only once equivalent callers can identify this job.
+        if (job.manual) manualThrottle._prTrackerLastManual = Date.now();
+        if (!job.manual || queryChanged) state.lastRefreshTime = Date.now();
+        requests.outcome = 'failure';
         const token = await decryptToken(sessionPassword);
         assertRefreshSessionValid(refreshSession);
         if (!token) {
@@ -276,14 +301,14 @@ async function runPullRequestCheck(
         }
 
         // Get user info
-        const userResponse = await fetch('https://api.github.com/user', {
-            signal: refreshSession.signal,
-            headers: {
-                Authorization: `token ${token}`,
-                Accept: 'application/vnd.github.v3+json',
-            },
-        });
+        const userResponse = await requests.get(
+            'user',
+            'https://api.github.com/user',
+            token,
+            refreshSession
+        );
         assertRefreshSessionValid(refreshSession);
+        if (!userResponse) return;
         if (!userResponse.ok) {
             console.error(
                 `User info fetch failed with status: ${userResponse.status}`
@@ -295,11 +320,8 @@ async function runPullRequestCheck(
                 refreshSession
             );
             assertRefreshSessionValid(refreshSession);
-            if (errorInfo.rateLimit) {
-                await persistGitHubRateLimitCooldown(errorInfo.rateLimit);
-                assertRefreshSessionValid(refreshSession);
-            }
-            // Don't throw again if already handled - just return to stop execution
+            if (errorInfo.rateLimit) requests.cooldown = errorInfo.rateLimit;
+            if (requests.cooldown) requests.outcome = 'interrupted';
             return;
         }
 
@@ -319,66 +341,31 @@ async function runPullRequestCheck(
             }
         }
 
-        // --- Custom Query Support ---
-        let customQuery = customQueryFromMsg;
-        if (typeof customQuery === 'undefined') {
-            try {
-                const encryptedData =
-                    await decryptAppData<AppData>(sessionPassword);
-                assertRefreshSessionValid(refreshSession);
-                if (
-                    encryptedData &&
-                    encryptedData.preferences &&
-                    encryptedData.preferences.customQuery
-                ) {
-                    customQuery = encryptedData.preferences.customQuery;
-                }
-            } catch (error) {
-                if (isRefreshSessionInvalidated(error, refreshSession)) {
-                    throw error;
-                }
-                console.log(
-                    'Failed to get custom query from encrypted storage'
-                );
-            }
-        }
-
+        assertRefreshSessionValid(refreshSession);
         const result = await fetchPullRequests(
             token,
             user,
-            customQuery || undefined,
+            job.query ?? undefined,
             sessionNotification,
             refreshSession,
             detailCache
         );
+        requests.cooldown ??= result.rateLimit;
         assertRefreshSessionValid(refreshSession);
-
-        if (result.status === 'failure') {
-            if (result.rateLimit) {
-                await persistGitHubRateLimitCooldown(result.rateLimit);
-                assertRefreshSessionValid(refreshSession);
-            }
+        if (result.status !== 'success') {
+            requests.outcome = result.status;
             return;
         }
         const uniquePRs = result.pullRequests;
-
-        if (result.rateLimit) {
-            await persistGitHubRateLimitCooldown(result.rateLimit);
-        } else {
-            await clearGitHubRateLimitCooldown();
-        }
+        if (!requests.cooldown) await clearGitHubRateLimitCooldown();
         assertRefreshSessionValid(refreshSession);
 
-        const count = uniquePRs.length;
-        console.log(`Final count of unique PRs: ${count}`);
-        assertRefreshSessionValid(refreshSession);
-        await setBadgeText(count > 0 ? count.toString() : '');
-        assertRefreshSessionValid(refreshSession);
-
-        console.log('Saving PRs to storage');
         const refreshedData = await updateEncryptedAppData(
             sessionPassword,
             (appData) => {
+                if ((appData.preferences?.customQuery ?? null) !== job.query)
+                    throw new Error('The saved search changed during refresh.');
+                delete appData.snapshotQuery;
                 appData.pullRequests = uniquePRs;
                 appData.lastUpdated = new Date().toISOString();
                 // Commit the successful check together with its complete PR snapshot.
@@ -388,6 +375,9 @@ async function runPullRequestCheck(
         );
         assertRefreshSessionValid(refreshSession);
 
+        requests.outcome = 'success';
+        await setBadgeText(uniquePRs.length ? String(uniquePRs.length) : '');
+        assertRefreshSessionValid(refreshSession);
         try {
             await detailCache?.persist();
         } catch (error) {
@@ -487,10 +477,10 @@ async function runPullRequestCheck(
             detailCache.metrics.refreshMs = performance.now() - refreshStarted;
     } catch (error) {
         if (isRefreshSessionInvalidated(error, refreshSession)) {
-            console.log('PR check stopped because its session was invalidated');
+            requests.outcome = 'cancelled';
             return;
         }
-        console.error('Error checking pull requests:', error);
+        console.error('Error checking pull requests');
         const message =
             error instanceof Error
                 ? error.message

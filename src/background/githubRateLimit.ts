@@ -27,6 +27,7 @@ const isCooldown = (value: unknown): value is GitHubRateLimitCooldown => {
         candidate.nextAllowedAt > 0 &&
         (candidate.deadlineSource === 'retry-after' ||
             candidate.deadlineSource === 'reset' ||
+            candidate.deadlineSource === 'primary-fallback' ||
             candidate.deadlineSource === 'secondary-fallback') &&
         (typeof candidate.resource === 'undefined' ||
             (typeof candidate.resource === 'string' &&

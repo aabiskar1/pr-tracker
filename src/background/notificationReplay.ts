@@ -73,6 +73,7 @@ async function runPendingNotificationReplay(
             password,
             async (appData) => {
                 assertRefreshSessionValid(refreshSession);
+                if (appData.snapshotQuery !== undefined) return;
                 const currentIds = new Set(
                     appData.pullRequests
                         .filter((pr) => !isReviewedOnly(pr))

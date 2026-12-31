@@ -48,7 +48,16 @@ describe('manual refresh journey', () => {
     });
 
     afterEach(async () => {
-        await Promise.all(pages.splice(0).map((page) => page.close()));
+        for (const page of pages.splice(0)) {
+            if (page.isClosed()) continue;
+            // A fresh popup would otherwise auto-refresh the previous scenario.
+            expect(
+                await page.evaluate(() =>
+                    chrome.runtime.sendMessage({ type: 'CLEAR_SESSION' })
+                )
+            ).toBe(true);
+            await page.close();
+        }
     });
 
     afterAll(async () => {
@@ -204,8 +213,13 @@ describe('manual refresh journey', () => {
         await waitForDashboard(page);
         expect(await page.$(`${resetQuery}:enabled`)).not.toBeNull();
 
+        await waitForText(
+            page,
+            '[role="status"]',
+            'Results from previous query'
+        );
+        expect(await page.$('[data-testid="last-checked"]')).toBeNull();
         github.setScenario({ pullRequests: POPULATED_PRS });
-        await resetManualRefreshThrottle();
         const reset = github.pauseNextUserRequest();
         try {
             await page.click(resetQuery);
@@ -224,6 +238,147 @@ describe('manual refresh journey', () => {
         await waitForDashboard(page);
         expect(await page.$(`${refreshButton}:enabled`)).not.toBeNull();
         expect(await page.$(`${saveQuery}:enabled`)).not.toBeNull();
+    });
+
+    it('supersedes an in-flight background check when the popup saves a different query', async () => {
+        const page = await openSeededPopup(github, { data: dataWithQuery() });
+        pages.push(page);
+        const before = await readAppData(page);
+        github.resetRequests();
+        const pause = github.pauseNextUserRequest();
+        const active = page.evaluate(() =>
+            chrome.runtime.sendMessage({ type: 'CHECK_PRS', manual: true })
+        );
+        try {
+            await pause.reached;
+            await setQueryInput(page, nextQuery);
+            await page.click(saveQuery);
+            await waitForText(
+                page,
+                '[role="status"]',
+                'Results from previous query'
+            );
+            const selected = await readAppData(page);
+            expect(selected.preferences?.customQuery).toBe(nextQuery);
+            expect(selected.snapshotQuery).toBe(savedQuery);
+            expect(selected.pullRequests).toEqual(before.pullRequests);
+            expect(selected.lastSuccessfulRefreshAt).toBe(
+                before.lastSuccessfulRefreshAt
+            );
+            expect(github.requests).toEqual(['https://api.github.com/user']);
+            github.setScenario({ pullRequests: REFRESHED_PRS });
+        } finally {
+            pause.release();
+            await active;
+        }
+        await waitForText(page, 'li', REFRESHED_PRS[0].title);
+        await waitForDashboard(page);
+        expect(
+            github.requests
+                .filter((url) => url.includes('/search/issues'))
+                .map((url) => new URL(url).searchParams.get('q'))
+        ).toEqual([nextQuery]);
+        const updated = await readAppData(page);
+        expect(updated.snapshotQuery).toBeUndefined();
+        expect(updated.oldPullRequests?.map((pr) => pr.id)).toEqual(
+            REFRESHED_PRS.map((pr) => pr.id)
+        );
+    });
+
+    it('retains encrypted results and badge during an interruption and recovers the selected query after expiry', async () => {
+        const page = await openSeededPopup(github, { data: dataWithQuery() });
+        pages.push(page);
+        github.setScenario({
+            pullRequests: POPULATED_PRS,
+            detailEtag: '"initial"',
+        });
+        await page.evaluate(() =>
+            chrome.runtime.sendMessage({ type: 'CHECK_PRS', manual: true })
+        );
+        await resetManualRefreshThrottle();
+        const ciphertext = () =>
+            page.evaluate(() =>
+                chrome.storage.local.get([
+                    'encryptedAppData',
+                    'appDataIv',
+                    'encryptedDetailCache',
+                    'detailCacheIv',
+                ])
+            );
+        const saved = await ciphertext();
+        expect(saved.encryptedDetailCache).toBeTruthy();
+        const before = await readAppData(page);
+        const badge = () => page.evaluate(() => chrome.action.getBadgeText({}));
+        const originalBadge = await badge();
+        expect(originalBadge).toBe(String(before.pullRequests.length));
+        const key = 'prtracker_github_rate_limit_cooldown';
+        github.resetRequests();
+        github.setScenario({
+            pullRequests: Array.from({ length: 100 }, (_, i) => ({
+                ...REFRESHED_PRS[0],
+                id: 1000 + i,
+            })),
+            detailEtag: '"new"',
+            reviewStatus: 429,
+        });
+        await page.click(refreshButton);
+        await waitForText(page, '[role="alert"]', 'rate limit');
+        await waitForDashboard(page);
+        expect(await readAppData(page)).toEqual(before);
+        expect(await ciphertext()).toEqual(saved);
+        expect(github.requests.some((url) => url.includes('/reviews?'))).toBe(
+            true
+        );
+        expect(github.detailRequests).toHaveLength(4);
+        const cooldown = await page.evaluate(
+            async (key) => (await chrome.storage.local.get(key))[key],
+            key
+        );
+        expect(cooldown.nextAllowedAt).toBeGreaterThan(Date.now());
+        github.resetRequests();
+        await setQueryInput(page, nextQuery);
+        await page.click(saveQuery);
+        await waitForText(page, '[role="alert"]', 'rate limited until');
+        await waitForText(
+            page,
+            '[role="status"]',
+            'Results from previous query'
+        );
+        await waitForDashboard(page);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForDashboard(page);
+        await waitForText(
+            page,
+            '[role="status"]',
+            'Results from previous query'
+        );
+        expect(await page.$('[data-testid="last-checked"]')).toBeNull();
+        expect((await readAppData(page)).preferences?.customQuery).toBe(
+            nextQuery
+        );
+        expect(await badge()).toBe(originalBadge);
+        expect(github.requests).toEqual([]);
+        await page.evaluate(
+            async ({ key, cooldown }) =>
+                chrome.storage.local.set({
+                    [key]: { ...cooldown, nextAllowedAt: Date.now() - 1 },
+                }),
+            { key, cooldown }
+        );
+        github.setScenario({ pullRequests: REFRESHED_PRS });
+        await page.click(refreshButton);
+        await waitForText(page, 'li', REFRESHED_PRS[0].title);
+        await waitForDashboard(page);
+        await waitForText(
+            page,
+            '[data-testid="last-checked"]',
+            'Checked just now'
+        );
+        expect((await readAppData(page)).snapshotQuery).toBeUndefined();
+        expect(await badge()).toBe(String(REFRESHED_PRS.length));
+        expect(
+            await page.evaluate((key) => chrome.storage.local.get(key), key)
+        ).toEqual({});
     });
 
     it.each([200, 503])(
