@@ -138,9 +138,9 @@ export async function saveCustomQuery(
     password: string,
     query: string | null,
     isValid: () => boolean
-): Promise<boolean> {
+) {
     let changed = false;
-    await updateEncryptedAppData(
+    const saved = await updateEncryptedAppData(
         password,
         (data) => {
             data.preferences ??= {};
@@ -157,7 +157,7 @@ export async function saveCustomQuery(
         },
         { isValid, shouldWrite: () => changed }
     );
-    return changed;
+    return { changed, hasCards: saved.pullRequests.length > 0 };
 }
 
 export function applyAppDataMutation(

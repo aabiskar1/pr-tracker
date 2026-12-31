@@ -687,7 +687,8 @@ export async function fetchPullRequests(
         NonNullable<PullRequest['discoverySources']>
     >();
 
-    if (customQuery && customQuery.trim()) {
+    const custom = Boolean(customQuery?.trim());
+    if (customQuery && custom) {
         const customResult = await fetchSearchResults(
             customQuery,
             token,
@@ -771,12 +772,17 @@ export async function fetchPullRequests(
 
     prItems = deduplicateSearchItems(prItems);
 
+    // Search indexing can lag a merge/close. Use canonical state for both
+    // completed cards and the final list.
+    const include = (pr: PullRequest) => custom || pr.state === 'open';
+
     // Canonical PR details are required and validated before optional review
     // and CI requests begin. Missing reviews become pending and missing CI becomes unknown.
     const getPRDetails = async (
         item: GitHubIssueSearchItem,
         token: string
     ): Promise<DetailedPullRequestResult> => {
+        let completed: PullRequest;
         try {
             assertRefreshSessionValid(refreshSession);
             if (
@@ -874,22 +880,21 @@ export async function fetchPullRequests(
                     : ('unknown' as const),
             ]);
             assertRefreshSessionValid(refreshSession);
-            return {
-                status: 'success',
-                pullRequest: {
-                    ...pullRequest,
-                    ...(discoverySources.has(prUrl)
-                        ? { discoverySources: discoverySources.get(prUrl) }
-                        : {}),
-                    review_status: reviewResult,
-                    ci_status: ciResult,
-                },
+            completed = {
+                ...pullRequest,
+                ...(discoverySources.has(prUrl)
+                    ? { discoverySources: discoverySources.get(prUrl) }
+                    : {}),
+                review_status: reviewResult,
+                ci_status: ciResult,
             };
         } catch {
             assertRefreshSessionValid(refreshSession);
             console.error('Error fetching PR details');
             return { status: 'failure' };
         }
+        if (include(completed)) refreshSession?.onPullRequest?.(completed);
+        return { status: 'success', pullRequest: completed };
     };
 
     console.log('Fetching detailed PR information...');
@@ -918,12 +923,7 @@ export async function fetchPullRequests(
     const uniquePRs = Array.from(
         new Map(
             successfulDetails
-                .filter(
-                    (result) =>
-                        // Search indexing can lag a merge/close; canonical state wins.
-                        customQuery?.trim() ||
-                        result.pullRequest.state === 'open'
-                )
+                .filter((result) => include(result.pullRequest))
                 .map((result) => [result.pullRequest.id, result.pullRequest])
         ).values()
     );

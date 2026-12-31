@@ -108,13 +108,49 @@ document does not prescribe an unscoped rewrite.
 
 Manual refresh, save and reset each use one `CHECK_PRS` message. An omitted
 query follows the latest selection, a non-empty string saves a custom query
-and `null` restores the default searches. The response ends the popup's
-loading state even on failure or cooldown. Encrypted storage changes drive
-reloads. A preference change can trigger one before a successful snapshot
-arrives. `DATA_UPDATED` does not trigger an extra read. Popup
+and `null` restores the default searches. The response settles the request
+even on failure or cooldown. An edit made while a saved selection decrypts
+stays in the query input. Encrypted storage changes drive reloads. A
+preference change can trigger one before a successful snapshot arrives.
+`DATA_UPDATED` does not trigger an extra read. Popup
 loads are serialized locally, with at most one trailing pass when another
 committed storage change arrives during an active decrypt, so later states are
 not lost and decrypt work never runs in parallel.
+
+### Completed cards during a refresh
+
+Once the popup has decrypted preferences and hidden IDs, an authenticated
+dashboard with an empty saved list can subscribe to a named runtime port.
+The background checks the extension ID, top-level popup URL and unlocked
+session. Unlock and restore responses include a random in-memory port name.
+It expires with the session so an old popup finishing hydration after Full
+Reset cannot subscribe to the next account. A populated list stays in place
+through refresh, even if local filters hide every card or the selection
+has changed.
+
+After discovery, the same four workers deliver validated PRs in completion
+order with their discovery sources, reviews and CI (including the usual
+optional fallbacks). The background keeps references to those cards until
+the refresh settles. A reopened popup can catch up without a new fetch.
+The first eligible card goes straight to the popup. Later messages carry
+only new IDs and their cards, batched for 250 ms, or one second beyond 40
+cards to limit layout work. No timer runs without a listener.
+
+Each stream identifies the refresh and query. The popup checks the revision
+and batch offset, applies the usual visibility, sorting and grouping rules,
+and labels partial counts. Until a card matches, skeletons remain visible.
+Hiding a preview saves the user's ID preference through the usual mutation
+queue. It adds no PR to either encrypted list. Other preference writes do
+not complete the refresh.
+
+Only a complete encrypted commit advances the notification baseline, pending
+IDs, saved query ownership and Checked time. Badge, cache and notification
+delivery still follow that commit. The popup keeps previews visible while
+the final list decrypts, then uses the committed order. Failure, interruption,
+supersession or port loss drops the preview. Locking or replacing a session
+disconnects all its ports. Closing a popup leaves polling alone. A worker
+restart loses in-memory progress and the popup can still read the next
+complete snapshot through the storage listener.
 
 ## Repository grouping in the popup
 
@@ -556,8 +592,8 @@ duplicates when touching that area.
   event handling for service-worker lifecycle interruptions.
 - Validate changes in both `npm run build` and `npm run build:firefox`.
 - Required CI E2E runs the built Chrome extension. Separate focused Firefox MV2
-  runtime tests cover grouping, Advanced CI and detail-cache journeys; a build
-  alone still does not establish Firefox runtime behaviour.
+  runtime tests cover grouping, Advanced CI, detail caching and progressive
+  loading.
 
 ## Boundaries to preserve
 

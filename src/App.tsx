@@ -19,6 +19,7 @@ function App() {
         rememberPassword,
         setRememberPassword,
         authState,
+        previewPort,
         isSubmitting,
         tokenError,
         passwordError,
@@ -98,6 +99,7 @@ function App() {
     return (
         <AuthenticatedDashboard
             password={password}
+            previewPort={previewPort}
             theme={theme}
             handleThemeChange={handleThemeChange}
             handleSignOut={handleSignOut}
@@ -108,6 +110,7 @@ function App() {
 
 function AuthenticatedDashboard({
     password,
+    previewPort,
     theme,
     handleThemeChange,
     handleSignOut,
@@ -117,6 +120,7 @@ function AuthenticatedDashboard({
     'theme' | 'handleThemeChange' | 'handleSignOut'
 > & {
     password: string;
+    previewPort?: string;
     isSigningOut: boolean;
 }) {
     const {
@@ -124,6 +128,7 @@ function AuthenticatedDashboard({
         filteredPRs,
         lastSuccessfulRefreshAt,
         previousQueryResults,
+        previewId,
         searchTerm,
         isLoading: isPRLoading,
         isHydrating,
@@ -151,7 +156,7 @@ function AuthenticatedDashboard({
         handleGroupingModeChange,
         handleRepositoryToggle,
         handleRepositoriesCollapsed,
-    } = usePullRequests(password, 'authenticated');
+    } = usePullRequests(password, 'authenticated', previewPort);
 
     if (isSigningOut) return <PopupLoading />;
 
@@ -172,6 +177,7 @@ function AuthenticatedDashboard({
             isLoading={isPRLoading}
             refreshPullRequests={refreshPullRequests}
             previousQueryResults={previousQueryResults}
+            previewId={previewId}
             lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
             handleSignOut={handleSignOut}
             filterState={filterState}

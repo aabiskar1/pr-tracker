@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import browser from 'webextension-polyfill';
+import type { PreviewSubscription } from '../refreshPreview';
 import {
     encryptToken,
     validatePassword as validatePasswordService,
@@ -26,6 +27,7 @@ export function useAuth() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [tokenError, setTokenError] = useState<string>('');
     const [passwordError, setPasswordError] = useState<string>('');
+    const [previewPort, setPreviewPort] = useState<string>();
 
     useEffect(() => {
         let current = true;
@@ -38,6 +40,7 @@ export function useAuth() {
                     })) as {
                         hasRememberedPassword: boolean;
                         password?: string;
+                        previewPort?: string;
                     };
                 if (!current) return;
 
@@ -48,6 +51,7 @@ export function useAuth() {
                 ) {
                     console.log('Found remembered password, auto-signing in');
                     setPassword(rememberedPasswordResponse.password);
+                    setPreviewPort(rememberedPasswordResponse.previewPort);
                     setAuthState('authenticated');
 
                     return;
@@ -191,6 +195,22 @@ export function useAuth() {
         }
     };
 
+    const unlockSession = async () => {
+        const accepted = (await browser.runtime.sendMessage({
+            type: 'SET_PASSWORD',
+            password,
+            remember: rememberPassword,
+            includePreviewPort: true,
+        })) as PreviewSubscription | boolean;
+        if (
+            accepted !== true &&
+            (!accepted || typeof accepted.previewPort !== 'string')
+        )
+            throw new Error('Background did not accept the password session');
+        setPreviewPort(accepted === true ? undefined : accepted.previewPort);
+        setAuthState('authenticated');
+    };
+
     const handlePasswordSetup = async (e: React.FormEvent) => {
         e.preventDefault();
         if (isSubmitting) return;
@@ -210,15 +230,7 @@ export function useAuth() {
         try {
             await encryptToken(token, password);
 
-            const accepted = await browser.runtime.sendMessage({
-                type: 'SET_PASSWORD',
-                password,
-                remember: rememberPassword,
-            });
-
-            if (accepted !== true)
-                throw new Error('Background did not accept password setup');
-            setAuthState('authenticated');
+            await unlockSession();
         } catch (error) {
             console.error('Error setting up password:', error);
             setPasswordError('Error setting up encryption. Please try again.');
@@ -245,17 +257,7 @@ export function useAuth() {
                 return;
             }
 
-            const accepted = await browser.runtime.sendMessage({
-                type: 'SET_PASSWORD',
-                password,
-                remember: rememberPassword,
-            });
-
-            if (accepted !== true)
-                throw new Error(
-                    'Background did not accept the password session'
-                );
-            setAuthState('authenticated');
+            await unlockSession();
         } catch (error) {
             console.error('Error validating password:', error);
             setPasswordError('Error validating password. Please try again.');
@@ -276,6 +278,7 @@ export function useAuth() {
 
             setToken('');
             setPassword('');
+            setPreviewPort(undefined);
             setConfirmPassword('');
             setAuthState('password-entry');
         } catch (error) {
@@ -295,6 +298,7 @@ export function useAuth() {
 
             setToken('');
             setPassword('');
+            setPreviewPort(undefined);
             setConfirmPassword('');
             setAuthState('login-needed');
             return true;
@@ -314,6 +318,7 @@ export function useAuth() {
         rememberPassword,
         setRememberPassword,
         authState,
+        previewPort,
         isSubmitting,
         tokenError,
         passwordError,

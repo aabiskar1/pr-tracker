@@ -31,6 +31,7 @@ interface DashboardProps {
     refreshPullRequests: () => void;
     lastSuccessfulRefreshAt?: string;
     previousQueryResults?: boolean;
+    previewId?: number;
     handleSignOut: () => void;
     filterState: FilterState;
     handleFilterChange: (filters: FilterState) => void;
@@ -68,6 +69,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     refreshPullRequests,
     lastSuccessfulRefreshAt,
     previousQueryResults,
+    previewId,
     handleSignOut,
     filterState,
     handleFilterChange,
@@ -93,9 +95,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
     const hasResults = !isInitialLoading && filteredPRs.length > 0;
     const isRefreshing = isLoading && !isInitialLoading;
+    const previewing = previewId !== undefined;
+    const hasSnapshot = !!lastSuccessfulRefreshAt || !!pullRequests?.length;
     const showSkeletons =
         isInitialLoading ||
-        (isLoading && (pullRequests ?? filteredPRs).length === 0);
+        (isLoading && (pullRequests ?? filteredPRs).length === 0) ||
+        (previewing && !hasResults);
     const { results, displayed, exitingIds, toggleCard } = usePullRequestMotion(
         {
             pullRequests,
@@ -103,12 +108,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
             refreshedAt: lastSuccessfulRefreshAt,
             query: customQuery,
             view: JSON.stringify([
+                previewId,
                 searchTerm,
                 sortOption,
                 filterState,
                 groupingPreferences.mode,
             ]),
             initialLoading: isInitialLoading,
+            previewing,
             showHidden: filterState.showHidden,
             toggleHide: toggleHidePR,
         }
@@ -336,6 +343,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <GroupingControls
                     mode={groupingPreferences.mode}
                     onModeChange={handleGroupingModeChange}
+                    loading={previewing || showSkeletons}
                     prCount={filteredPRs.length}
                     repositoryCount={groups.length}
                     searchActive={searchTerm.length > 0}
@@ -350,11 +358,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 {showSkeletons ? (
                     <PullRequestSkeletons rows={isInitialLoading ? 3 : 2} />
                 ) : displayed.length === 0 ? (
-                    <div className="text-center py-8">
-                        <p className="text-muted-foreground">
-                            No pull requests found
-                        </p>
-                    </div>
+                    hasSnapshot && (
+                        <div className="text-center py-8">
+                            <p className="text-muted-foreground">
+                                No pull requests found
+                            </p>
+                        </div>
+                    )
                 ) : groupingPreferences.mode === 'repository' ? (
                     <RepositoryGroupedList
                         groups={displayedGroups}

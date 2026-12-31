@@ -1,5 +1,9 @@
 // Background script for PR Tracker
 import browser from 'webextension-polyfill';
+import {
+    connectPreview,
+    previewPortName,
+} from '@/src/background/refreshPreview';
 import { state, constants } from '@/src/background/state';
 import {
     activatePullRequestSession,
@@ -136,6 +140,8 @@ export default defineBackground(() => {
         );
     };
 
+    browser.runtime.onConnect.addListener(connectPreview);
+
     // Message Handler
     browser.runtime.onMessage.addListener(function (
         message: unknown,
@@ -241,14 +247,19 @@ export default defineBackground(() => {
                         );
                     });
 
+                // Capture the channel before awaiting replay, which can outlive this unlock.
+                const accepted =
+                    typedMessage.includePreviewPort === true
+                        ? { previewPort: previewPortName() }
+                        : true;
                 replayPendingPullRequestNotificationsForActiveSession()
-                    .then(() => sendResponse(true))
+                    .then(() => sendResponse(accepted))
                     .catch((error) => {
                         console.error(
                             'Failed to check pending notifications after unlock:',
                             error
                         );
-                        sendResponse(true);
+                        sendResponse(accepted);
                     });
             } else {
                 sendResponse(false);
@@ -257,6 +268,7 @@ export default defineBackground(() => {
             if (state.sessionPassword && state.rememberPassword) {
                 sendResponse({
                     hasRememberedPassword: true,
+                    previewPort: previewPortName(),
                     password: state.sessionPassword,
                 });
             } else {
@@ -284,6 +296,7 @@ export default defineBackground(() => {
                             state.rememberPassword = true;
                             sendResponse({
                                 hasRememberedPassword: true,
+                                previewPort: previewPortName(),
                                 password: parsed.data.sessionPassword,
                             });
                         } else {

@@ -11,6 +11,7 @@ import {
 
 type GitHubScenario = {
     pullRequests: PullRequest[];
+    beforeResponse?: (url: string) => Promise<void> | undefined;
     detailEtag?: string;
     reviewHistoryByPrId?: Record<
         number,
@@ -85,19 +86,21 @@ export function responseFor(
                         : source === 'authored')
             )
             .map((pr) => ({ pull_request: { url: prApiUrl(pr) } }));
+        const page = Number(new URL(url).searchParams.get('page') ?? 1);
         return {
             status: scenario.searchStatus ?? 200,
             body: {
                 total_count: items.length,
                 incomplete_results: false,
-                items,
+                items: items.slice((page - 1) * 100, page * 100),
             },
         };
     }
 
     const pr = scenario.pullRequests.find(
         (item) =>
-            url.startsWith(prApiUrl(item)) ||
+            url === prApiUrl(item) ||
+            url.startsWith(`${prApiUrl(item)}/`) ||
             url.includes(`/commits/fixed-sha-${item.id}/`)
     );
     if (!pr) return { status: 404, body: { message: 'Fixture not found' } };
@@ -226,7 +229,13 @@ export async function installGitHubApiMock(
             await pause.release.promise;
             activePausedUserRequest = undefined;
         }
-        const response = responseFor(event.request.url, scenario);
+        const requested = scenario;
+        const barrier = requested.beforeResponse?.(event.request.url);
+        if (barrier) {
+            wasPaused = true;
+            await barrier;
+        }
+        const response = responseFor(event.request.url, requested);
         const ifNoneMatch =
             Object.entries(event.request.headers).find(
                 ([name]) => name.toLowerCase() === 'if-none-match'
@@ -367,6 +376,7 @@ export async function seedEncryptedState(
         remember?: boolean;
         theme?: ThemePreference;
         hiddenIds?: number[];
+        password?: string;
     } = {}
 ) {
     const data = options.data ?? appData();
@@ -448,7 +458,7 @@ export async function seedEncryptedState(
         {
             dataToStore: data,
             hiddenIds: options.hiddenIds ?? [],
-            password: TEST_PASSWORD,
+            password: options.password ?? TEST_PASSWORD,
             remember: options.remember ?? true,
             theme: options.theme ?? 'auto',
             token: TEST_TOKEN,

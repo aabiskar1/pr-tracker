@@ -176,6 +176,38 @@ describe('usePullRequests preference persistence', () => {
         });
     });
 
+    it('never reopens a collapsed repository when an older reload finishes after the save', async () => {
+        const opened = {
+            mode: 'repository' as const,
+            collapsedRepositories: [],
+        };
+        const closed = { ...opened, collapsedRepositories: ['acme/api'] };
+        const stale = deferred<AppData>();
+        const save = deferred<boolean>();
+        vi.mocked(decryptAppData)
+            .mockReturnValueOnce(stale.promise)
+            .mockResolvedValue(appData({ grouping: closed }));
+        vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
+            save.promise
+        );
+        const preferences = renderPreferences({ 11: opened });
+        const { storageListener } = activateReloadListeners();
+
+        preferences.handleRepositoryToggle('acme/api');
+        // A previous preference or snapshot triggers a read during this write.
+        storageListener(encryptedAppDataChange(1));
+        save.resolve(true);
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[11]).toHaveBeenCalledTimes(2)
+        );
+        stale.resolve(appData({ grouping: opened }));
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[0]).toHaveBeenCalledTimes(2)
+        );
+        expect(hookHarness.setters[11]).not.toHaveBeenCalledWith(opened);
+        expect(hookHarness.setters[11]).toHaveBeenLastCalledWith(closed);
+    });
+
     it('keeps rapid mode, independent collapse and bulk actions in order', async () => {
         const first = deferred<boolean>();
         vi.mocked(browser.runtime.sendMessage).mockReturnValueOnce(
@@ -561,6 +593,31 @@ describe('usePullRequests preference persistence', () => {
             ]);
         });
         expect(hookHarness.setters[2].mock.calls).toEqual([[true], [false]]);
+    });
+
+    it('keeps edits made while the selected query is still decrypting', async () => {
+        const reset = deferred<AppData>();
+        vi.mocked(decryptAppData).mockReturnValueOnce(reset.promise);
+        vi.mocked(browser.runtime.sendMessage).mockResolvedValueOnce(true);
+        const preferences = renderPreferences({
+            5: 'is:pr org:acme',
+            6: 'is:pr org:acme',
+            7: true,
+        });
+        const { storageListener } = activateReloadListeners();
+        const submitted = preferences.handleResetCustomQuery();
+        storageListener(encryptedAppDataChange(1));
+        preferences.setCustomQueryInput('is:pr org:other');
+        reset.resolve(appData());
+        await submitted;
+
+        await vi.waitFor(() =>
+            expect(hookHarness.setters[5]).toHaveBeenCalledWith('')
+        );
+        expect(hookHarness.setters[7]).toHaveBeenCalledWith(false);
+        expect(hookHarness.setters[6]).toHaveBeenLastCalledWith(
+            'is:pr org:other'
+        );
     });
 
     it('removes a custom query from encrypted preferences and requests the default searches', async () => {

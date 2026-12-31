@@ -6,6 +6,7 @@ type GroupingControlsProps = {
     mode: GroupingPreferences['mode'];
     onModeChange: (mode: GroupingPreferences['mode']) => void;
     prCount: number;
+    loading?: boolean;
     repositoryCount: number;
     searchActive: boolean;
     onExpandAll: () => void;
@@ -16,6 +17,7 @@ export function GroupingControls({
     mode,
     onModeChange,
     prCount,
+    loading,
     repositoryCount,
     searchActive,
     onExpandAll,
@@ -29,9 +31,16 @@ export function GroupingControls({
                     className="text-muted-foreground"
                     data-testid="grouping-summary"
                 >
-                    {prCount} {prCount === 1 ? 'PR' : 'PRs'}
-                    {mode === 'repository' &&
-                        ` in ${repositoryCount} ${repositoryCount === 1 ? 'repository' : 'repositories'}`}
+                    {loading && !prCount ? (
+                        'Loading…'
+                    ) : (
+                        <>
+                            {prCount} {prCount === 1 ? 'PR' : 'PRs'}
+                            {mode === 'repository' &&
+                                ` in ${repositoryCount} ${repositoryCount === 1 ? 'repository' : 'repositories'}`}
+                            {loading && ' so far'}
+                        </>
+                    )}
                 </span>
                 <div className="flex shrink-0 items-center gap-2">
                     <label htmlFor={id}>View</label>

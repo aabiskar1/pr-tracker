@@ -371,6 +371,7 @@ describe('useAuth token validation and state transitions', () => {
         vi.mocked(browser.runtime.sendMessage).mockResolvedValueOnce({
             hasRememberedPassword: true,
             password: PASSWORD,
+            previewPort: 'session-preview',
         });
         renderAuth();
 
@@ -378,6 +379,9 @@ describe('useAuth token validation and state transitions', () => {
 
         await vi.waitFor(() => {
             expect(hookHarness.setters[1]).toHaveBeenCalledWith(PASSWORD);
+            expect(hookHarness.setters[8]).toHaveBeenCalledWith(
+                'session-preview'
+            );
             expect(hookHarness.setters[4]).toHaveBeenCalledWith(
                 'authenticated'
             );
@@ -437,6 +441,7 @@ describe('useAuth token validation and state transitions', () => {
         expect(encryptToken).toHaveBeenCalledWith(TOKEN, PASSWORD);
         expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({
             type: 'SET_PASSWORD',
+            includePreviewPort: true,
             password: PASSWORD,
             remember: true,
         });
@@ -495,7 +500,9 @@ describe('useAuth token validation and state transitions', () => {
 
     it('authenticates an existing encrypted token with the correct password', async () => {
         vi.mocked(validatePassword).mockResolvedValue(true);
-        vi.mocked(browser.runtime.sendMessage).mockResolvedValue(true);
+        vi.mocked(browser.runtime.sendMessage).mockResolvedValue({
+            previewPort: 'new-session',
+        });
         const auth = renderAuth({ 1: PASSWORD, 3: false });
 
         await auth.handlePasswordEntry(formEvent());
@@ -503,9 +510,11 @@ describe('useAuth token validation and state transitions', () => {
         expect(validatePassword).toHaveBeenCalledWith(PASSWORD);
         expect(browser.runtime.sendMessage).toHaveBeenNthCalledWith(1, {
             type: 'SET_PASSWORD',
+            includePreviewPort: true,
             password: PASSWORD,
             remember: false,
         });
+        expect(hookHarness.setters[8]).toHaveBeenCalledWith('new-session');
         expect(hookHarness.setters[4]).toHaveBeenCalledWith('authenticated');
     });
 
