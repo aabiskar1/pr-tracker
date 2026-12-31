@@ -7,6 +7,7 @@ import {
     resetPullRequestManagerStateForTests,
 } from '../../src/background/prManager';
 import { applyAppDataMutation } from '../../src/background/appDataStore';
+import { replayPendingPullRequestNotificationsForActiveSession } from '../../src/background/notificationReplay';
 import { constants, state } from '../../src/background/state';
 import { fetchPullRequests, handleApiError } from '../../src/background/api';
 import {
@@ -153,7 +154,12 @@ describe('background PR polling and notification decisions', () => {
             storedData = clone(data as AppData);
         });
         vi.mocked(decryptHiddenPrIds).mockResolvedValue([]);
-        vi.mocked(fetchPullRequests).mockResolvedValue(successfulFetch([]));
+        vi.mocked(fetchPullRequests)
+            .mockReset()
+            .mockResolvedValue(successfulFetch([]));
+        vi.mocked(createNotification)
+            .mockReset()
+            .mockResolvedValue('displayed');
         vi.mocked(getActiveGitHubRateLimitCooldown).mockResolvedValue(null);
         vi.mocked(browser.storage.session.get).mockResolvedValue({});
         vi.mocked(browser.storage.local.get).mockResolvedValue({});
@@ -327,7 +333,12 @@ describe('background PR polling and notification decisions', () => {
             },
             pendingNotificationPullRequestIds: [],
         });
-        expect(encryptAppData).toHaveBeenCalledTimes(3);
+        // The complete snapshot and pending IDs commit together, before delivery.
+        expect(encryptAppData).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(encryptAppData).mock.calls[0][0]).toEqual({
+            ...storedData,
+            pendingNotificationPullRequestIds: [2],
+        });
         expect(clearGitHubRateLimitCooldown).toHaveBeenCalledOnce();
         expect(state.isCheckingPRs).toBe(false);
     });
@@ -560,7 +571,8 @@ describe('background PR polling and notification decisions', () => {
         expect(storedData.pullRequests).toEqual([]);
         expect(storedData.oldPullRequests).toEqual([]);
         expect(storedData.lastUpdated).toBe(FIXED_TIME.toISOString());
-        expect(encryptAppData).toHaveBeenCalledTimes(2);
+        expect(encryptAppData).toHaveBeenCalledOnce();
+        expect(vi.mocked(encryptAppData).mock.calls[0][0]).toEqual(storedData);
         expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
             type: 'DATA_UPDATED',
             timestamp: FIXED_TIME.getTime(),
@@ -582,6 +594,272 @@ describe('background PR polling and notification decisions', () => {
             expect.any(Function),
             refreshSessionMatcher(),
             expect.objectContaining({ lookup: expect.any(Function) })
+        );
+    });
+
+    describe('notification baseline for the committed search', () => {
+        const original = [pullRequest(1), pullRequest(2)];
+        const replacement = [pullRequest(2), pullRequest(3)];
+
+        beforeEach(() => {
+            storedData = appData({
+                pullRequests: original,
+                oldPullRequests: original,
+                preferences: { customQuery: 'A', notificationsEnabled: true },
+                pendingNotificationPullRequestIds: [1, 2],
+                lastSuccessfulRefreshAt: '2030-06-01T00:00:00.000Z',
+            });
+        });
+
+        it.each([
+            ['A', 'B'],
+            ['A', null],
+            [null, 'B'],
+        ] as const)(
+            'silently replaces %s with %s, including overlapping pending IDs',
+            async (from, to) => {
+                if (from === null) delete storedData.preferences?.customQuery;
+                vi.mocked(browser.storage.local.get).mockResolvedValue({
+                    'prtracker-notify-on-first-run': true,
+                });
+                vi.mocked(fetchPullRequests)
+                    .mockResolvedValueOnce(successfulFetch(replacement))
+                    .mockResolvedValueOnce(
+                        successfulFetch([...replacement, pullRequest(4)])
+                    );
+
+                await checkPullRequests(true, to);
+                expect(storedData.pullRequests).toEqual(replacement);
+                expect(storedData.oldPullRequests).toEqual(replacement);
+                expect(storedData.pendingNotificationPullRequestIds).toEqual(
+                    []
+                );
+                expect(storedData.snapshotQuery).toBeUndefined();
+                expect(setBadgeText).toHaveBeenCalledWith('2');
+                expect(createNotification).not.toHaveBeenCalled();
+
+                vi.advanceTimersByTime(4000);
+                await checkPullRequests(true, to);
+                expect(createNotification).toHaveBeenCalledExactlyOnceWith(
+                    undefined,
+                    expect.objectContaining({
+                        message: 'You have 1 new pull request!',
+                    }),
+                    false,
+                    refreshSessionMatcher()
+                );
+            }
+        );
+
+        it.each(['A', '  A  '])(
+            'keeps a legacy baseline when saving the same search "%s"',
+            async (query) => {
+                delete storedData.lastSuccessfulRefreshAt;
+                delete storedData.pendingNotificationPullRequestIds;
+                vi.mocked(fetchPullRequests).mockResolvedValue(
+                    successfulFetch(replacement)
+                );
+
+                await checkPullRequests(true, query);
+
+                expect(storedData.oldPullRequests).toEqual(replacement);
+                expect(createNotification).toHaveBeenCalledExactlyOnceWith(
+                    undefined,
+                    expect.objectContaining({
+                        message: 'You have 1 new pull request!',
+                    }),
+                    false,
+                    refreshSessionMatcher()
+                );
+            }
+        );
+
+        it('switches A to B and back to A silently even outside the notification throttle', async () => {
+            vi.mocked(fetchPullRequests)
+                .mockResolvedValueOnce(successfulFetch(replacement))
+                .mockResolvedValueOnce(successfulFetch(original));
+            await checkPullRequests(true, 'B');
+            vi.advanceTimersByTime(constants.NOTIFICATION_THROTTLE_MS);
+            await checkPullRequests(true, 'A');
+
+            expect(storedData.oldPullRequests).toEqual(original);
+            expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
+            expect(createNotification).not.toHaveBeenCalled();
+        });
+
+        it('notifies after restoring a successful empty baseline without first-run opt-in', async () => {
+            await checkPullRequests(true, 'B');
+            expect(storedData.oldPullRequests).toEqual([]);
+            expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
+            expect(storedData.lastSuccessfulRefreshAt).toBe(
+                FIXED_TIME.toISOString()
+            );
+            expect(createNotification).not.toHaveBeenCalled();
+
+            invalidatePullRequestSession();
+            activatePullRequestSession();
+            vi.mocked(fetchPullRequests).mockResolvedValue(
+                successfulFetch([pullRequest(3)])
+            );
+            await checkPullRequests(true);
+            expect(createNotification).toHaveBeenCalledExactlyOnceWith(
+                undefined,
+                expect.objectContaining({
+                    message: 'You have 1 new pull request!',
+                }),
+                false,
+                refreshSessionMatcher()
+            );
+        });
+
+        it.each([
+            { status: 'failure' },
+            { status: 'interrupted', rateLimit: COOLDOWN },
+        ] as const)(
+            'retains A on B $status and silently commits B on a later implicit retry',
+            async (result) => {
+                const before = clone(storedData);
+                vi.mocked(fetchPullRequests)
+                    .mockResolvedValueOnce(result)
+                    .mockResolvedValueOnce(successfulFetch(replacement));
+
+                await checkPullRequests(true, 'B');
+                expect(storedData).toEqual({
+                    ...before,
+                    preferences: { ...before.preferences, customQuery: 'B' },
+                    snapshotQuery: 'A',
+                });
+                expect(
+                    await replayPendingPullRequestNotificationsForActiveSession()
+                ).toBe('no-pending');
+                expect(createNotification).not.toHaveBeenCalled();
+
+                vi.advanceTimersByTime(60_000);
+                await checkPullRequests(true);
+                expect(storedData.oldPullRequests).toEqual(replacement);
+                expect(storedData.pendingNotificationPullRequestIds).toEqual(
+                    []
+                );
+                expect(createNotification).not.toHaveBeenCalled();
+            }
+        );
+
+        it('publishes the complete replacement before replay can see overlapping pending IDs', async () => {
+            storedData.snapshotQuery = 'previous';
+            vi.mocked(fetchPullRequests).mockResolvedValue(
+                successfulFetch(replacement)
+            );
+            // A separate replay can run as soon as the snapshot write finishes.
+            const replay = vi.fn(
+                replayPendingPullRequestNotificationsForActiveSession
+            );
+            vi.mocked(setBadgeText).mockImplementationOnce(async () => {
+                await replay();
+            });
+
+            await checkPullRequests(true);
+
+            expect(replay).toHaveResolvedWith('no-pending');
+            expect(encryptAppData).toHaveBeenCalledOnce();
+            expect(storedData.snapshotQuery).toBeUndefined();
+            expect(storedData.pullRequests).toEqual(replacement);
+            expect(storedData.oldPullRequests).toEqual(replacement);
+            expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
+            expect(createNotification).not.toHaveBeenCalled();
+        });
+
+        it('keeps the old baseline if committing its replacement fails', async () => {
+            storedData.snapshotQuery = 'previous';
+            const before = clone(storedData);
+            vi.mocked(fetchPullRequests).mockResolvedValue(
+                successfulFetch(replacement)
+            );
+            vi.mocked(encryptAppData).mockRejectedValueOnce(
+                new Error('storage unavailable')
+            );
+
+            await checkPullRequests(true);
+            expect(storedData).toEqual(before);
+            expect(setBadgeText).not.toHaveBeenCalled();
+            expect(browser.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(
+                { type: 'SHOW_ERROR', message: 'storage unavailable' }
+            );
+            expect(createNotification).toHaveBeenCalledExactlyOnceWith(
+                undefined,
+                expect.objectContaining({ title: 'PR Tracker Error' }),
+                false,
+                refreshSessionMatcher()
+            );
+        });
+
+        it('does not replay a replacement on re-enable, but replays later discoveries once', async () => {
+            storedData.preferences = {
+                customQuery: 'A',
+                notificationsEnabled: false,
+            };
+            vi.mocked(createNotification).mockResolvedValueOnce('disabled');
+            vi.mocked(fetchPullRequests)
+                .mockResolvedValueOnce(successfulFetch(replacement))
+                .mockResolvedValueOnce(
+                    successfulFetch([...replacement, pullRequest(4)])
+                );
+            await checkPullRequests(true, 'B');
+            expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
+            vi.advanceTimersByTime(4000);
+            await checkPullRequests(true);
+            expect(storedData.pendingNotificationPullRequestIds).toEqual([4]);
+
+            await applyAppDataMutation(PASSWORD, {
+                kind: 'set-notifications-enabled',
+                enabled: true,
+            });
+            expect(
+                await replayPendingPullRequestNotificationsForActiveSession()
+            ).toBe('displayed');
+            expect(
+                await replayPendingPullRequestNotificationsForActiveSession()
+            ).toBe('no-pending');
+            expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
+        });
+
+        it.each(['A', 'C'])(
+            'ignores a late B and compares only with the committed owner when selecting %s',
+            async (latest) => {
+                const pending = deferred<ReturnType<typeof successfulFetch>>();
+                const current = [...original, pullRequest(4)];
+                vi.mocked(fetchPullRequests)
+                    .mockReturnValueOnce(pending.promise)
+                    .mockResolvedValueOnce(successfulFetch(current));
+
+                const b = checkPullRequests(true, 'B');
+                await vi.waitFor(() =>
+                    expect(fetchPullRequests).toHaveBeenCalledOnce()
+                );
+                expect(storedData.snapshotQuery).toBe('A');
+                const newest = checkPullRequests(true, latest);
+                pending.resolve(successfulFetch(replacement));
+                await Promise.all([b, newest]);
+
+                expect(storedData.oldPullRequests).toEqual(current);
+                expect(storedData.snapshotQuery).toBeUndefined();
+                expect(storedData.pendingNotificationPullRequestIds).toEqual(
+                    []
+                );
+                expect(setBadgeText).toHaveBeenCalledExactlyOnceWith('3');
+                if (latest === 'A') {
+                    // The two original pending PRs and one new discovery are all eligible.
+                    expect(createNotification).toHaveBeenCalledExactlyOnceWith(
+                        undefined,
+                        expect.objectContaining({
+                            message: 'You have 3 new pull requests!',
+                        }),
+                        false,
+                        refreshSessionMatcher()
+                    );
+                } else {
+                    expect(createNotification).not.toHaveBeenCalled();
+                }
+            }
         );
     });
 
@@ -715,7 +993,8 @@ describe('background PR polling and notification decisions', () => {
             type: 'DATA_UPDATED',
             timestamp: FIXED_TIME.getTime() + 5000,
         });
-        expect(encryptAppData).toHaveBeenCalledTimes(5);
+        expect(encryptAppData).toHaveBeenCalledTimes(3);
+        expect(storedData.pendingNotificationPullRequestIds).toEqual([3, 4]);
 
         // Once the display throttle expires, the durable pending IDs replay.
         vi.advanceTimersByTime(constants.NOTIFICATION_THROTTLE_MS - 5000);
@@ -733,7 +1012,7 @@ describe('background PR polling and notification decisions', () => {
         );
         expect(storedData.oldPullRequests).toEqual(throttledPrs);
         expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
-        expect(encryptAppData).toHaveBeenCalledTimes(8);
+        expect(encryptAppData).toHaveBeenCalledTimes(5);
     });
 
     it('advances successful refresh state and retains pending IDs when notification delivery fails', async () => {
@@ -754,7 +1033,8 @@ describe('background PR polling and notification decisions', () => {
             type: 'DATA_UPDATED',
             timestamp: FIXED_TIME.getTime(),
         });
-        expect(encryptAppData).toHaveBeenCalledTimes(2);
+        expect(encryptAppData).toHaveBeenCalledOnce();
+        expect(vi.mocked(encryptAppData).mock.calls[0][0]).toEqual(storedData);
     });
 
     it.each([
@@ -930,6 +1210,8 @@ describe('background PR polling and notification decisions', () => {
         const release = deferred<void>();
         storedData = appData({
             pullRequests: [pullRequest(7)],
+            oldPullRequests: [pullRequest(7)],
+            pendingNotificationPullRequestIds: [7],
             preferences: { customQuery: 'A' },
         });
         vi.mocked(encryptAppData).mockImplementationOnce(
@@ -961,6 +1243,9 @@ describe('background PR polling and notification decisions', () => {
         });
         expect(storedData.snapshotQuery).toBe('A');
         expect(storedData.pullRequests).toEqual([pullRequest(7)]);
+        expect(storedData.oldPullRequests).toEqual([pullRequest(7)]);
+        expect(storedData.pendingNotificationPullRequestIds).toEqual([7]);
+        expect(createNotification).not.toHaveBeenCalled();
         expect(storedData.lastSuccessfulRefreshAt).toBeUndefined();
         expect(setBadgeText).not.toHaveBeenCalled();
         expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
@@ -985,6 +1270,8 @@ describe('background PR polling and notification decisions', () => {
 
     it('saves a query under cooldown without associating it with the last dashboard snapshot', async () => {
         storedData.pullRequests = [pullRequest(2)];
+        storedData.oldPullRequests = [pullRequest(2)];
+        storedData.pendingNotificationPullRequestIds = [2];
         const original = clone(storedData);
         vi.mocked(getActiveGitHubRateLimitCooldown).mockResolvedValue(COOLDOWN);
         await checkPullRequests(true, 'B');

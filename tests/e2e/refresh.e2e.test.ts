@@ -240,6 +240,62 @@ describe('manual refresh journey', () => {
         expect(await page.$(`${saveQuery}:enabled`)).not.toBeNull();
     });
 
+    it('silently switches between merged PR searches and notifies a later discovery', async () => {
+        const a = {
+            ...POPULATED_PRS[0],
+            state: 'closed',
+            title: 'Prepare release 1.0.25',
+        };
+        const b = {
+            ...POPULATED_PRS[2],
+            state: 'closed',
+            title: 'Preserve filter contrast',
+        };
+        const query = (title: string) =>
+            `repo:aabiskar1/pr-tracker is:pr is:merged "${title}" in:title`;
+        const data = appData([a]);
+        data.preferences = { ...data.preferences, customQuery: query(a.title) };
+        const page = await openSeededPopup(github, { data });
+        pages.push(page);
+        const notifications = () =>
+            page.evaluate(() => chrome.notifications.getAll());
+        for (const pr of [b, a]) {
+            github.setScenario({ pullRequests: [pr] });
+            await setQueryInput(page, query(pr.title));
+            await page.click(saveQuery);
+            await waitForText(page, 'li', pr.title);
+            await waitForDashboard(page);
+
+            const stored = await readAppData(page);
+            expect(stored.preferences?.customQuery).toBe(query(pr.title));
+            expect(stored.oldPullRequests?.map(({ id }) => id)).toEqual([
+                pr.id,
+            ]);
+            expect(stored.pendingNotificationPullRequestIds).toEqual([]);
+            expect(await notifications()).toEqual({});
+        }
+
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForDashboard(page);
+        await waitForText(page, 'li', a.title);
+        expect(await notifications()).toEqual({});
+
+        const newMatch = {
+            ...REFRESHED_PRS[0],
+            state: 'closed',
+            title: `${a.title} follow-up`,
+        };
+        github.setScenario({ pullRequests: [a, newMatch] });
+        await resetManualRefreshThrottle();
+        await page.click(refreshButton);
+        await waitForText(page, 'li', newMatch.title);
+        await waitForDashboard(page);
+        expect(Object.keys(await notifications())).toHaveLength(1);
+        expect(
+            (await readAppData(page)).pendingNotificationPullRequestIds
+        ).toEqual([]);
+    });
+
     it('supersedes an in-flight background check when the popup saves a different query', async () => {
         const page = await openSeededPopup(github, { data: dataWithQuery() });
         pages.push(page);

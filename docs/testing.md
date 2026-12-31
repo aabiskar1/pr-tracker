@@ -87,6 +87,14 @@ app data and detail cache byte for byte, verifies the badge, changes query
 under cooldown and reloads the popup. It expires the stored deadline in the
 fixture and verifies a complete recovery.
 
+Notification tests cover default and custom search changes, overlapping IDs,
+empty and legacy baselines, retries, superseded writes and returning to the
+original search before a replacement succeeds. They check pending IDs as well
+as delivery. The Chrome refresh journey switches between two intercepted
+merged-PR searches and back, reloads the popup, then adds a matching PR.
+It checks the encrypted comparison list and pending IDs, with no browser
+notification on either switch and exactly one for the later discovery.
+
 `tests/unit/refresh-budget.unit.test.ts` counts synthetic GETs through the
 manager and real REST fetcher. One custom search returns 100 items per full
 page. Each PR has one review page and one check page. The first review returns
