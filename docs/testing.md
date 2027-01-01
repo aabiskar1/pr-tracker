@@ -69,7 +69,7 @@ including the final card badge, encrypted snapshot, and exact request URLs.
 API semantics are mocked deterministically; GitHub's search-index freshness is
 not under extension control. Browser tests run the existing filter layout
 checks in both Chrome and Firefox CSS paths; separate focused Firefox runtime
-tests cover grouping, Advanced CI and detail caching.
+tests cover grouping, Advanced CI, detail caching and progressive loading.
 
 Behavioural fixtures contain no `Math.random()`, uncontrolled fixture time,
 live GitHub data, or arbitrary test delays. Screenshot demo fixtures remain
@@ -115,6 +115,70 @@ fixture results against `eca6ab3` and the updated implementation.
 The number already in flight depends on timing. These figures describe an
 early limit, with no live GitHub requests or latency measurement. Successful
 refreshes still request every detail and independently check reviews and CI.
+
+## Progressive loading
+
+`tests/e2e/progressive-loading.e2e.test.ts` holds intercepted GitHub responses.
+The 40-PR case activates a completed link by keyboard while the last CI
+response is outstanding. It checks focus, loading, badge, notifications,
+encrypted writes and exact final order. Other cases exercise hidden cards,
+view changes, cached and empty lists, sign-out, reopen, replacement searches
+and failure recovery. A two-popup case holds decryption across Full Reset
+and unlocks with a different password. The original popup must never show
+the new account's cards. The Firefox detail-cache suite also holds CI in the
+production MV2 build. Unit tests exercise port ownership, invalidation,
+out-of-order delivery, interruption and failed commits.
+
+`tests/unit/progressive-loading.unit.test.ts` uses the refresh manager, REST
+fetcher and fake 100 ms GETs. The first complete PR now reaches the port
+in the same simulated tick. These timings exclude real rendering,
+encryption and CPU costs.
+
+|   PRs | GETs before and after | First batch (ms) | Finish before and after (ms) |
+| ----: | --------------------: | ---------------: | ---------------------------: |
+|    20 |                    62 |              400 |                        1,200 |
+|    40 |                   122 |              400 |                        2,200 |
+|   100 |                   302 |              400 |                        5,200 |
+|   250 |                   754 |              600 |                       13,000 |
+|   500 |                 1,506 |              800 |                       25,600 |
+| 1,000 |                 3,011 |            1,300 |                       51,100 |
+
+For the opt-in browser measurement, use Node 24 and run the following.
+
+```sh
+npm run build:e2e
+npx vitest run --config vitest.e2e.config.ts tests/progressive-loading-benchmark.e2e.test.ts
+```
+
+For the baseline, use the same benchmark and `tests/e2e/{fixtures,harness}.ts`
+in a separate checkout of `6b60894`. Headed Chrome 156 on Windows used real
+extension storage, an empty encrypted list and intercepted responses taking
+100 ms each. Each PR had one review and one check page. Slow checks took
+700 ms. Times in ms run from popup navigation to the first visible, active
+link and to the full list with Refresh enabled. Updates count frames with a
+changed link count. Messages include start and end. Before the change each
+case had zero preview messages and one update. Both versions made the same
+number of requests and wrote the encrypted app data and detail cache once
+each.
+
+| Scenario                      | GETs | First before | First after | Full before | Full after | Messages | Updates |
+| ----------------------------- | ---: | -----------: | ----------: | ----------: | ---------: | -------: | ------: |
+| 20                            |   62 |         1578 |         555 |        1693 |       1554 |        5 |       4 |
+| 40                            |  122 |         2708 |         542 |        2844 |       2683 |        8 |       6 |
+| 100                           |  302 |         6135 |         550 |        6341 |       6160 |       11 |       9 |
+| 250                           |  754 |        14967 |         752 |       15399 |      14873 |       18 |      17 |
+| 40 default, disjoint searches |  124 |         2714 |         551 |        2842 |       2694 |        8 |       6 |
+| 40 slow first CI              |  122 |         2933 |         556 |        3065 |       2908 |        9 |       8 |
+| 40 slow last CI               |  122 |         3286 |         536 |        3419 |       3260 |        8 |       7 |
+| 40 slow first four CI         |  122 |         3304 |        1148 |        3435 |       3293 |        8 |       6 |
+
+The ordinary 40-PR row uses medians from five runs. First-link ranges were
+2,701–2,716 and 534–553 ms. Full-refresh ranges were 2,838–2,851 and
+2,671–2,701 ms. Other rows are single runs. More renders cost CPU. Chrome
+reported median popup script time of 238 vs 279 ms for 40 PRs and 468 vs
+811 ms for 250. Sampled JS heap at completion was 15 vs 13 MiB and 37 vs
+40 MiB respectively. Heap samples depend on garbage collection and exclude
+the worker. Timings are diagnostic and do not predict live GitHub latency.
 
 ## Unit versus E2E
 
@@ -269,7 +333,8 @@ intent is covered by direct state and user-visible assertions above.
 
 - Required runtime E2E runs packaged Chrome MV3 locally and in GitHub Actions.
 - Firefox MV2 is build-verified and has separate focused runtime tests for
-  grouping, Advanced CI and encrypted detail caching, outside required Chrome CI.
+  grouping, Advanced CI, encrypted detail caching and progressive loading.
+  They run separately from the required Chrome checks.
 - Popup close/reopen/reload and remembered-session restoration are covered.
 - Deliberately terminating/restarting the MV3 service worker is not covered;
   doing so reliably with the current harness would require fragile Chrome

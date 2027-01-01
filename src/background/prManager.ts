@@ -8,6 +8,7 @@ import type { AppData } from '../types';
 import { fetchPullRequests, handleApiError } from './api';
 import { createNotification, setBadgeText } from './notifications';
 import { state, constants } from './state';
+import { finishPreview, resetPreviews, startPreview } from './refreshPreview';
 import { GitHubRequests } from './githubRequests';
 import { saveCustomQuery, updateEncryptedAppData } from './appDataStore';
 import { createDetailCache, type DetailCache } from './detailCache';
@@ -39,6 +40,7 @@ type InFlightRefresh = {
 let inFlightRefresh: InFlightRefresh | null = null;
 
 function retireInFlightRefresh(): void {
+    resetPreviews();
     const retiredRefresh = inFlightRefresh;
     if (!retiredRefresh) return;
 
@@ -115,7 +117,7 @@ export function checkPullRequests(
     const requests = new GitHubRequests();
     const sessionIsCurrent = () =>
         state.sessionGeneration === generation && !state.sessionLocked;
-    const refreshSession = {
+    const refreshSession: RefreshSessionContext = {
         signal: controller.signal,
         isValid: () => sessionIsCurrent() && inFlightRefresh === job,
         requests,
@@ -138,6 +140,7 @@ export function checkPullRequests(
             )
             .finally(() => {
                 if (inFlightRefresh === job) {
+                    finishPreview(requests.outcome === 'success');
                     inFlightRefresh = null;
                     state.isCheckingPRs = false;
                 }
@@ -145,6 +148,13 @@ export function checkPullRequests(
     };
     state.isCheckingPRs = true;
     inFlightRefresh = job;
+    // Explicit selections retire the previous stream immediately, even while
+    // the preference write or an older request's cooldown is still settling.
+    if (job.query !== undefined)
+        refreshSession.onPullRequest = startPreview(
+            job.query,
+            refreshSession.isValid
+        );
     return job.promise;
 }
 
@@ -162,7 +172,7 @@ async function coordinateRefresh(
         const [prior, saved] = await Promise.allSettled([
             previous?.promise,
             query === undefined
-                ? false
+                ? undefined
                 : requireSessionPassword(session).then((password) =>
                       saveCustomQuery(password, query, session.isValid)
                   ),
@@ -175,7 +185,12 @@ async function coordinateRefresh(
         // A rapid A → B → A can retire B before its preference write.
         const replacedQuery =
             previous?.query !== undefined && previous.query !== query;
-        await runPullRequestCheck(job, saved.value || replacedQuery, session);
+        if (saved.value?.hasCards) delete session.onPullRequest;
+        await runPullRequestCheck(
+            job,
+            saved.value?.changed || replacedQuery,
+            session
+        );
     } catch (error) {
         if (!isRefreshSessionInvalidated(error, session)) throw error;
         requests.outcome = 'cancelled';
@@ -293,6 +308,11 @@ async function runPullRequestCheck(
             if (appData === null)
                 throw new Error('Failed to load saved search.');
             job.query = appData.preferences?.customQuery ?? null;
+            if (!appData.pullRequests?.length)
+                refreshSession.onPullRequest = startPreview(
+                    job.query,
+                    refreshSession.isValid
+                );
         }
         // Commit the throttle only once equivalent callers can identify this job.
         if (job.manual) manualThrottle._prTrackerLastManual = Date.now();

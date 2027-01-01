@@ -1,8 +1,19 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import puppeteer, { type Browser, type Page, TimeoutError } from 'puppeteer';
 import path from 'node:path';
-import { readAppData, responseFor, seedEncryptedState } from '../e2e/harness';
-import { appData, POPULATED_PRS, TEST_PASSWORD } from '../e2e/fixtures';
+import {
+    readAppData,
+    responseFor,
+    seedEncryptedState,
+    waitForDashboard,
+    waitForText,
+} from '../e2e/harness';
+import {
+    appData,
+    POPULATED_PRS,
+    progressivePRs,
+    TEST_PASSWORD,
+} from '../e2e/fixtures';
 
 let browser: Browser;
 let page: Page;
@@ -14,7 +25,8 @@ vi.mock('../e2e/setup.js', () => ({
     getExtensionId: () => uuid,
 }));
 const pr = POPULATED_PRS[0];
-let currentPr = { ...pr };
+let currentPRs = [pr];
+let beforeResponse: ((url: string) => Promise<void> | undefined) | undefined;
 const requests: string[] = [];
 const details: { conditional: boolean; status: number }[] = [];
 
@@ -63,11 +75,12 @@ beforeAll(async () => {
     controller = page;
     await controller.exposeFunction(
         'cacheFixtureResponse',
-        (url: string, etag: string | null) => {
+        async (url: string, etag: string | null) => {
             requests.push(url);
+            await beforeResponse?.(url);
             const conditional = etag === '"firefox-v1"';
             const response = responseFor(url, {
-                pullRequests: [currentPr],
+                pullRequests: currentPRs,
                 detailEtag: '"firefox-v1"',
             });
             const status = response.etag && conditional ? 304 : response.status;
@@ -135,7 +148,7 @@ it('persists encrypted details, revalidates after reopen and clears on sign-out 
     await page.close();
     await open();
     // Unchanged canonical detail/SHA must not hide an independent review or CI update.
-    currentPr = { ...pr, review_status: 'approved', ci_status: 'failing' };
+    currentPRs = [{ ...pr, review_status: 'approved', ci_status: 'failing' }];
     requests.splice(0);
     details.splice(0);
     await refresh();
@@ -203,4 +216,46 @@ it('persists encrypted details, revalidates after reopen and clears on sign-out 
         })
     ).toEqual([]);
     console.info('CACHE_FIREFOX_RUNTIME', await browser.version());
+}, 30000);
+
+it('delivers completed cards through a Firefox popup port before publishing the snapshot', async () => {
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    currentPRs = progressivePRs(4);
+    beforeResponse = (url) => {
+        if (url.includes('/fixed-sha-1004/check-runs')) {
+            held.resolve();
+            return release.promise;
+        }
+    };
+    const data = appData([]);
+    data.preferences!.customQuery = 'is:pr org:acme';
+    await seedEncryptedState(page, { data });
+    await page.close();
+    requests.splice(0);
+    await open();
+    try {
+        await held.promise;
+        await waitForText(
+            page,
+            '[data-testid="grouping-summary"]',
+            '3 PRs so far'
+        );
+        expect(await page.$('.popup-header [aria-busy="true"]')).not.toBeNull();
+        expect(
+            await page.$eval('[data-pr-id="1001"] .pr-card-link', (link) =>
+                link.getAttribute('href')
+            )
+        ).toBe(currentPRs[0].html_url);
+        expect(await readAppData(page)).toEqual(data);
+    } finally {
+        release.resolve();
+        beforeResponse = undefined;
+    }
+    await waitForDashboard(page);
+    expect(await page.$$('[data-pr-id]')).toHaveLength(4);
+    expect(
+        (await readAppData(page)).pullRequests.map((item) => item.id)
+    ).toEqual(currentPRs.map((item) => item.id));
+    expect(requests).toHaveLength(14);
 }, 30000);

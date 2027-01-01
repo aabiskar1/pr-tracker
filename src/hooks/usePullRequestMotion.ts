@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PullRequest } from '../types';
 
 const MAX_ARRIVALS = 6;
@@ -16,6 +16,7 @@ export function usePullRequestMotion({
     query,
     view,
     initialLoading,
+    previewing,
     showHidden,
     toggleHide,
 }: {
@@ -25,6 +26,7 @@ export function usePullRequestMotion({
     query: string;
     view: string;
     initialLoading: boolean;
+    previewing: boolean;
     showHidden: boolean;
     toggleHide: (id: number) => void;
 }) {
@@ -44,6 +46,12 @@ export function usePullRequestMotion({
         if (firstReveal && visible.length > 0)
             root.classList.add('pr-results-reveal');
 
+        // The first reveal is shared with cached cards. Never treat a batch
+        // or its reconciliation as a new-PR discovery.
+        if (previewing) {
+            snapshot.current = null;
+            return;
+        }
         const previous = snapshot.current;
         if (!pullRequests || (previous && previous.refreshedAt === refreshedAt))
             return;
@@ -96,7 +104,7 @@ export function usePullRequestMotion({
             if (animation) void animation.finished.then(finish, finish);
             else finish();
         }
-    }, [initialLoading, pullRequests, query, refreshedAt, visible]);
+    }, [initialLoading, previewing, pullRequests, query, refreshedAt, visible]);
 
     const { displayed, exitingIds } = useMemo(() => {
         const exitingIds = new Set<number>();
@@ -147,5 +155,13 @@ export function usePullRequestMotion({
         toggleHide(id);
     }
 
-    return { results, displayed, exitingIds, toggleCard };
+    // Cards can stay memoised as the list grows. Resolve the index and
+    // visibility against the latest committed render when the user clicks.
+    const latestToggle = useRef(toggleCard);
+    useLayoutEffect(() => {
+        latestToggle.current = toggleCard;
+    });
+    const onToggle = useCallback((id: number) => latestToggle.current(id), []);
+
+    return { results, displayed, exitingIds, toggleCard: onToggle };
 }

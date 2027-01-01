@@ -29,6 +29,7 @@ vi.mock('webextension-polyfill', () => ({
     default: {
         runtime: {
             onInstalled: { addListener: vi.fn() },
+            onConnect: { addListener: vi.fn() },
             onMessage: { addListener: vi.fn() },
             sendMessage: vi.fn(async () => undefined),
         },
@@ -474,6 +475,9 @@ describe('background remembered-session wiring', () => {
         await vi.waitFor(() => {
             expect(sendResponse).toHaveBeenCalledWith({
                 hasRememberedPassword: true,
+                previewPort: expect.stringMatching(
+                    /^pr-tracker-refresh-preview:/
+                ),
                 password: 'stored-password',
             });
         });

@@ -1,8 +1,10 @@
+import type { PullRequest } from '../types';
 import type { GitHubRequests } from './githubRequests';
 
 export type RefreshSessionContext = {
     signal: AbortSignal;
     requests?: GitHubRequests;
+    onPullRequest?: (pr: PullRequest) => void;
     isValid: () => boolean;
 };
 

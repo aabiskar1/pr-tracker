@@ -107,3 +107,21 @@ export const appData = (
         sort: 'newest',
     },
 });
+
+export function progressivePRs(count: number): PullRequest[] {
+    return Array.from({ length: count }, (_, i) => {
+        const id = 1001 + i;
+        const repository = `service-${i % 8}`;
+        return {
+            ...POPULATED_PRS[0],
+            id,
+            title: `Fixture change ${id}`,
+            html_url: `https://github.com/acme/${repository}/pull/${id}`,
+            repository: { name: repository },
+            created_at: new Date(
+                Date.parse(FIXED_UPDATED_AT) - i * 60000
+            ).toISOString(),
+            review_status: 'approved',
+        };
+    });
+}

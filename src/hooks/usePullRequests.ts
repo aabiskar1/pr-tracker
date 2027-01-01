@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import { decryptAppData, decryptHiddenPrIds } from '../services/secureStorage';
 import type { AuthState } from './useAuth';
+import { useRefreshPreview } from './useRefreshPreview';
 import { isReviewedOnly } from '../utils/discoverySources';
 import {
     applyGroupingMutation,
@@ -34,15 +35,19 @@ const REFRESH_COMMUNICATION_ERROR = 'Unable to refresh PRs. Please try again.';
 const QUERY_COMMUNICATION_ERROR =
     'Unable to update the custom query. Please try again.';
 
-export function usePullRequests(password: string, authState: AuthState) {
-    const [pullRequests, setPullRequests] = useState<PullRequest[]>([]);
+export function usePullRequests(
+    password: string,
+    authState: AuthState,
+    previewPort?: string
+) {
+    const [committed, setCommitted] = useState<PullRequest[]>([]);
     const [searchTerm, setSearchTerm] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [filterState, setFilterState] =
         useState<FilterState>(DEFAULT_FILTERS);
     const [sortOption, setSortOption] = useState<SortOption>('newest');
     const [customQuery, setCustomQuery] = useState<string>('');
-    const [customQueryInput, setCustomQueryInput] = useState<string>('');
+    const [customQueryInput, setQueryInput] = useState<string>('');
     const [isCustomQueryActive, setIsCustomQueryActive] =
         useState<boolean>(false);
     const [notificationsEnabled, setNotificationsEnabled] =
@@ -59,10 +64,14 @@ export function usePullRequests(password: string, authState: AuthState) {
         ReadonlySet<number>
     >(() => new Set());
     const [previousQueryResults, setPreviousQueryResults] = useState(false);
+    const [hiddenIds, setHiddenIds] = useState<ReadonlySet<number> | null>(
+        null
+    );
     const loadedQuery = useRef<string | undefined>(undefined);
+    const queryInputEdited = useRef(false);
     const startupRefreshRef = useRef<Promise<void> | null>(null);
     const refreshOperationRef = useRef<symbol | null>(null);
-    const filterWritesRef = useRef({ revision: 0, pending: 0 });
+    const preferenceWritesRef = useRef({ revision: 0, pending: 0 });
     const hasCachedPullRequestsRef = useRef(false);
     const pendingHiddenChanges = useRef(new Map<number, boolean>());
     const groupingRef = useRef(groupingPreferences);
@@ -97,8 +106,8 @@ export function usePullRequests(password: string, authState: AuthState) {
         try {
             if (password && authState === 'authenticated') {
                 const groupingRevision = groupingRevisionRef.current;
-                const filterWrites = filterWritesRef.current;
-                const filterRevision = filterWrites.revision;
+                const preferenceWrites = preferenceWritesRef.current;
+                const preferenceRevision = preferenceWrites.revision;
                 const appData = await decryptAppData<AppData>(password);
                 if (
                     groupingRevision === groupingRevisionRef.current &&
@@ -113,26 +122,23 @@ export function usePullRequests(password: string, authState: AuthState) {
                     groupingRef.current = grouping;
                     setGroupingPreferences(grouping);
                 }
-                if (appData && appData.pullRequests) {
+                if (appData) {
                     console.log('Loaded pull requests from encrypted storage');
 
-                    // Load hidden IDs to ensuring UI matches source of truth
-                    let hiddenIds: number[] = [];
-                    try {
-                        hiddenIds = await decryptHiddenPrIds(password);
-                    } catch (e) {
-                        console.error('Failed to load hidden IDs', e);
+                    // Hydrate visibility even when no snapshot has been committed yet.
+                    const hiddenSet = new Set(
+                        await decryptHiddenPrIds(password)
+                    );
+                    for (const [id, hidden] of pendingHiddenChanges.current) {
+                        if (hidden) hiddenSet.add(id);
+                        else hiddenSet.delete(id);
                     }
-                    const hiddenSet = new Set(hiddenIds);
-
-                    const mergedPRs = (
-                        appData.pullRequests as PullRequest[]
-                    ).map((pr) => ({
-                        ...pr,
-                        hidden:
-                            pendingHiddenChanges.current.get(pr.id) ??
-                            hiddenSet.has(pr.id),
-                    }));
+                    const mergedPRs = (appData.pullRequests ?? []).map(
+                        (pr) => ({
+                            ...pr,
+                            hidden: hiddenSet.has(pr.id),
+                        })
+                    );
 
                     if (
                         groupingSessionRef.current.password !== password ||
@@ -143,17 +149,24 @@ export function usePullRequests(password: string, authState: AuthState) {
                     if (loadedQuery.current !== query) {
                         loadedQuery.current = query;
                         setCustomQuery(query);
-                        setCustomQueryInput(query);
+                        // A save or reset can finish decrypting after the user
+                        // has started typing their next query.
+                        if (!queryInputEdited.current) setQueryInput(query);
                         setIsCustomQueryActive(Boolean(query));
                     }
                     setPreviousQueryResults(
                         appData.snapshotQuery !== undefined
                     );
-                    setPullRequests(mergedPRs);
+                    setHiddenIds(hiddenSet);
+                    setCommitted(mergedPRs);
                     hasCachedPullRequestsRef.current = mergedPRs.length > 0;
 
                     // Load preferences
-                    if (appData.preferences) {
+                    if (
+                        appData.preferences &&
+                        preferenceWrites.pending === 0 &&
+                        preferenceWrites.revision === preferenceRevision
+                    ) {
                         if (
                             typeof appData.preferences.notificationsEnabled ===
                             'boolean'
@@ -163,11 +176,7 @@ export function usePullRequests(password: string, authState: AuthState) {
                             );
                         }
 
-                        if (
-                            appData.preferences.filters &&
-                            filterWrites.pending === 0 &&
-                            filterWrites.revision === filterRevision
-                        ) {
+                        if (appData.preferences.filters) {
                             setFilterState(
                                 migrateCIFilters({
                                     ...DEFAULT_FILTERS,
@@ -198,6 +207,7 @@ export function usePullRequests(password: string, authState: AuthState) {
     const requestPullRequestRefresh = async (
         query?: string | null
     ): Promise<void> => {
+        if (query !== undefined) queryInputEdited.current = false;
         const completed = await browser.runtime.sendMessage({
             type: 'CHECK_PRS',
             password,
@@ -349,6 +359,14 @@ export function usePullRequests(password: string, authState: AuthState) {
         };
     }, [authState, requestPullRequestReload]);
 
+    // A preference write can reload the same empty list during a refresh.
+    // Join any storage-driven reload before deciding if a final read is needed.
+    const confirmSnapshot = useCallback(async () => {
+        await reloadStateRef.current.inFlight;
+        if (!hasCachedPullRequestsRef.current)
+            await requestPullRequestReloadRef.current?.();
+    }, []);
+
     // Keep the first refresh independent of password verification and cached data hydration.
     useEffect(() => {
         if (authState !== 'authenticated' || !password) return;
@@ -374,11 +392,7 @@ export function usePullRequests(password: string, authState: AuthState) {
             try {
                 await startupRefreshRef.current;
                 if (refreshOperationRef.current !== request) return;
-                // Storage changes own ordinary reloads. When there is no cached
-                // list, confirm the committed result before showing an empty state.
-                await (hasCachedPullRequestsRef.current
-                    ? reloadStateRef.current.inFlight
-                    : requestPullRequestReload());
+                await confirmSnapshot();
             } finally {
                 if (refreshOperationRef.current === request) {
                     refreshOperationRef.current = null;
@@ -390,7 +404,7 @@ export function usePullRequests(password: string, authState: AuthState) {
             refreshOperationRef.current = null;
             loadedQuery.current = undefined;
         };
-    }, [authState, password, requestPullRequestReload]);
+    }, [authState, password, confirmSnapshot]);
 
     useEffect(() => {
         if (
@@ -437,6 +451,8 @@ export function usePullRequests(password: string, authState: AuthState) {
                 );
             } finally {
                 if (session === groupingSessionRef.current) {
+                    // A read started during this write may still contain the old grouping.
+                    groupingRevisionRef.current++;
                     pendingGroupingRef.current.shift();
                     const reconciled = pendingGroupingRef.current.reduce(
                         applyGroupingMutation,
@@ -475,9 +491,32 @@ export function usePullRequests(password: string, authState: AuthState) {
         });
     };
 
+    const preview = useRefreshPreview(
+        authState === 'authenticated' &&
+            !!password &&
+            hasLoaded &&
+            hiddenIds !== null &&
+            committed.length === 0
+            ? previewPort
+            : undefined,
+        confirmSnapshot
+    );
+    const pullRequests = useMemo(() => {
+        if (!preview || preview.query !== (customQuery || null) || !hiddenIds)
+            return committed;
+        const cards = preview.getCards();
+        if (hiddenIds.size > 0) {
+            cards.forEach((pr, index) => {
+                if (hiddenIds.has(pr.id))
+                    cards[index] = { ...pr, hidden: true };
+            });
+        }
+        return cards;
+    }, [preview, customQuery, hiddenIds, committed]);
+
     const applyFiltersAndSort = useCallback(
         (filters: FilterState, prs: PullRequest[], sort: SortOption) => {
-            let filtered = prs.filter((pr) => {
+            const filtered = prs.filter((pr) => {
                 if (!filters.showHidden && pr.hidden) return false;
                 if (!filters.showReviewed && isReviewedOnly(pr)) return false;
 
@@ -506,7 +545,7 @@ export function usePullRequests(password: string, authState: AuthState) {
                 return true;
             });
 
-            filtered = [...filtered].sort((a, b) => {
+            filtered.sort((a, b) => {
                 switch (sort) {
                     case 'newest':
                         return (
@@ -560,19 +599,18 @@ export function usePullRequests(password: string, authState: AuthState) {
         sortOption,
     ]);
 
-    const handleFilterChange = async (filters: FilterState) => {
-        setFilterState(filters);
+    // A snapshot or another preference can finish saving while the user
+    // changes their view. Ignore older reads until the pending writes settle.
+    const savePreference = async (mutation: AppDataMutation) => {
         if (!password || authState !== 'authenticated') return;
-
-        // An older storage read must not undo an optimistic filter change.
-        const writes = filterWritesRef.current;
+        const writes = preferenceWritesRef.current;
         writes.revision++;
         writes.pending++;
         try {
-            await persistAppDataMutation({ kind: 'set-filters', filters });
+            await persistAppDataMutation(mutation);
         } catch (error) {
             console.error(
-                'Failed to update filters in encrypted storage:',
+                'Failed to update preferences in encrypted storage:',
                 error
             );
         } finally {
@@ -583,18 +621,14 @@ export function usePullRequests(password: string, authState: AuthState) {
         }
     };
 
-    const handleSortChange = async (sort: SortOption) => {
+    const handleFilterChange = (filters: FilterState) => {
+        setFilterState(filters);
+        return savePreference({ kind: 'set-filters', filters });
+    };
+
+    const handleSortChange = (sort: SortOption) => {
         setSortOption(sort);
-        if (password && authState === 'authenticated') {
-            try {
-                await persistAppDataMutation({ kind: 'set-sort', sort });
-            } catch (error) {
-                console.error(
-                    'Failed to update sort in encrypted storage:',
-                    error
-                );
-            }
-        }
+        return savePreference({ kind: 'set-sort', sort });
     };
 
     const handleResetFilters = () => handleFilterChange(DEFAULT_FILTERS);
@@ -619,23 +653,10 @@ export function usePullRequests(password: string, authState: AuthState) {
         );
     };
 
-    const handleToggleNotifications = async () => {
-        const newValue = !notificationsEnabled;
-        setNotificationsEnabled(newValue);
-
-        if (password && authState === 'authenticated') {
-            try {
-                await persistAppDataMutation({
-                    kind: 'set-notifications-enabled',
-                    enabled: newValue,
-                });
-            } catch (error) {
-                console.error(
-                    'Failed to update notifications setting in encrypted storage:',
-                    error
-                );
-            }
-        }
+    const handleToggleNotifications = () => {
+        const enabled = !notificationsEnabled;
+        setNotificationsEnabled(enabled);
+        return savePreference({ kind: 'set-notifications-enabled', enabled });
     };
 
     const toggleHidePR = async (id: number) => {
@@ -650,12 +671,21 @@ export function usePullRequests(password: string, authState: AuthState) {
             return;
 
         const hidden = !pr.hidden;
-        const update = (value: boolean) =>
-            setPullRequests((items) =>
+        const update = (value: boolean) => {
+            if (preview) {
+                setHiddenIds((ids) => {
+                    const next = new Set(ids);
+                    if (value) next.add(id);
+                    else next.delete(id);
+                    return next;
+                });
+            }
+            setCommitted((items) =>
                 items.map((item) =>
                     item.id === id ? { ...item, hidden: value } : item
                 )
             );
+        };
         pending.set(id, hidden);
         setPendingHiddenIds(new Set(pending.keys()));
         update(hidden);
@@ -693,18 +723,25 @@ export function usePullRequests(password: string, authState: AuthState) {
         handleRepositoriesCollapsed,
         pullRequests,
         lastSuccessfulRefreshAt,
-        previousQueryResults,
+        previousQueryResults: previousQueryResults && committed.length > 0,
+        previewId: preview?.id,
         filteredPRs,
         searchTerm,
-        isLoading: isLoading || isStartupRefreshing,
+        isLoading: isLoading || isStartupRefreshing || !!preview,
         isHydrating: !hasLoaded,
         isInitialLoading:
-            !hasLoaded || (isStartupRefreshing && pullRequests.length === 0),
+            !hasLoaded ||
+            (isStartupRefreshing &&
+                committed.length === 0 &&
+                filteredPRs.length === 0),
         filterState,
         sortOption,
         customQuery,
         customQueryInput,
-        setCustomQueryInput,
+        setCustomQueryInput(value: string) {
+            queryInputEdited.current = true;
+            setQueryInput(value);
+        },
         isCustomQueryActive,
         notificationsEnabled,
         globalError,
