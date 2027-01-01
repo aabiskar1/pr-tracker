@@ -64,7 +64,7 @@ async function quietDashboard(checks: 3 | 6) {
     for (const [index, t] of times.entries()) {
         await clock(t);
         await fireAlarm(page);
-        await waitForSchedule(page, at(t), index + 1);
+        await waitForSchedule(page, at(t), Math.min(index + 1, 3));
     }
     expect(github.requests).toHaveLength(checks * 5);
     github.resetRequests();
@@ -77,10 +77,10 @@ it('checks popup freshness at five minutes and refreshes manually during the qui
     page = await openExtensionPopup();
     await waitForDashboard(page);
     expect(github.requests).toHaveLength(0);
-    await waitForSchedule(page, at(45), 6);
+    await waitForSchedule(page, at(45), 3);
     await clock(52);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await waitForSchedule(page, at(52), 6);
+    await waitForSchedule(page, at(52), 3);
     await waitForDashboard(page);
     expect(github.requests).toHaveLength(5);
     await clock(53);
@@ -89,30 +89,31 @@ it('checks popup freshness at five minutes and refreshes manually during the qui
     expect(github.requests).toHaveLength(10);
 });
 
-it('keeps the snapshot during skipped alarms, then discovers and notifies exactly once', async () => {
+it('discovers a new PR ten minutes after the sixth quiet check and notifies once', async () => {
     await quietDashboard(6);
     const snapshot = await readAppData(page);
     github.setScenario({ pullRequests: [pr, next] });
-    for (const t of [50, 55]) {
-        await clock(t);
-        await fireAlarm(page);
-        expect(await readAppData(page)).toEqual(snapshot);
-        expect(
-            await page.evaluate(() => chrome.notifications.getAll())
-        ).toEqual({});
-    }
-    expect(github.requests).toHaveLength(0);
-    await clock(60);
+    await clock(50);
     await fireAlarm(page);
-    await waitForSchedule(page, at(60), 0);
+    expect(await readAppData(page)).toEqual(snapshot);
+    expect(await page.evaluate(() => chrome.notifications.getAll())).toEqual(
+        {}
+    );
+    expect(github.requests).toHaveLength(0);
+    await clock(55);
+    await fireAlarm(page);
+    await waitForSchedule(page, at(55), 0);
     await waitForText(page, 'li', next.title);
     expect(github.requests).toHaveLength(8);
-    await clock(65);
+    const delivered = await page.evaluate(() => chrome.notifications.getAll());
+    expect(Object.keys(delivered)).toHaveLength(1);
+    await clock(60);
     await fireAlarm(page);
-    await waitForSchedule(page, at(65), 1);
-    expect(
-        Object.keys(await page.evaluate(() => chrome.notifications.getAll()))
-    ).toHaveLength(1);
+    await waitForSchedule(page, at(60), 1);
+    expect(github.requests).toHaveLength(16);
+    expect(await page.evaluate(() => chrome.notifications.getAll())).toEqual(
+        delivered
+    );
     expect((await readAppData(page)).pendingNotificationPullRequestIds).toEqual(
         []
     );

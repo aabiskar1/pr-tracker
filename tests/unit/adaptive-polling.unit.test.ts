@@ -172,6 +172,10 @@ it.each([
         vi.clearAllMocks();
         for (let t = 5; t <= 60; t += 5) await tick(t);
         const checks = count === 0 ? 12 : 7;
+        expect(state.polling).toMatchObject({
+            checkedAt: at(count === 0 ? 60 : 55),
+            quiet: count === 0 ? 0 : 3,
+        });
         expect(gets).toHaveBeenCalledTimes(checks * budget);
         expect(encryptAppData).toHaveBeenCalledTimes(checks);
         expect(browser.storage.session.set).toHaveBeenCalledTimes(checks);
@@ -180,7 +184,7 @@ it.each([
     }
 );
 
-it('runs seven checks in a quiet hour, even across worker restarts, with no skip side effects', async () => {
+it('maintains ten-minute checks across eight hours of worker restarts with no skip side effects', async () => {
     await checkPullRequests();
     const active: number[] = [];
     const operations = [
@@ -196,7 +200,7 @@ it('runs seven checks in a quiet hour, even across worker restarts, with no skip
     ];
     const counts = () =>
         operations.map((mock) => vi.mocked(mock).mock.calls.length);
-    for (let t = 5; t <= 60; t += 5) {
+    for (let t = 5; t <= 8 * 60; t += 5) {
         clock(t);
         state.polling = undefined;
         state.lastRefreshTime = 0;
@@ -207,16 +211,22 @@ it('runs seven checks in a quiet hour, even across worker restarts, with no skip
         if (snapshot === store.app) expect(counts()).toEqual(before);
         else active.push(t);
     }
-    expect(active).toEqual([5, 10, 15, 25, 35, 45, 60]);
-    expect(gets).toHaveBeenCalledTimes(8 * 5);
-    expect(browser.storage.session.set).toHaveBeenCalledTimes(8);
+    expect(active).toEqual([
+        5,
+        10,
+        ...Array.from({ length: 47 }, (_, index) => 15 + index * 10),
+    ]);
+    // Include the initial baseline before the 49 scheduled checks.
+    expect(gets).toHaveBeenCalledTimes(50 * 5);
+    expect(encryptAppData).toHaveBeenCalledTimes(50);
+    expect(browser.storage.session.set).toHaveBeenCalledTimes(50);
     expect(browser.storage.session.get).not.toHaveBeenCalled();
     expect(browser.alarms.create).not.toHaveBeenCalled();
     expect(store.session).toEqual({
         [POLLING_KEY]: {
-            anchor: at(60),
-            checkedAt: at(60),
-            quiet: 6,
+            anchor: at(475),
+            checkedAt: at(475),
+            quiet: 3,
             retryDelivery: false,
         },
     });
@@ -236,7 +246,7 @@ it('keeps the empty search at five minutes and notifies once when the first PR a
     expect(state.polling?.quiet).toBe(1);
 });
 
-it('restores five-minute popup freshness separately from a fifteen-minute alarm', async () => {
+it('restores five-minute popup freshness separately from ten-minute background checks', async () => {
     await quietUntil();
     gets.mockClear();
     clock(47);
@@ -248,19 +258,19 @@ it('restores five-minute popup freshness separately from a fifteen-minute alarm'
     await checkPullRequests();
     await checkPullRequests();
     expect(gets).toHaveBeenCalledTimes(5);
-    expect(state.polling?.quiet).toBe(6);
+    expect(state.polling?.quiet).toBe(3);
     await tick(55);
     await tick(60);
-    await tick(65);
+    expect(gets).toHaveBeenCalledTimes(5);
     expect(browser.alarms.create).toHaveBeenCalledExactlyOnceWith(
         constants.ALARM_NAME,
-        { when: at(67), periodInMinutes: 5 }
+        { when: at(62), periodInMinutes: 5 }
     );
     ids.push(2);
-    await tick(67);
+    await tick(62);
     expect(state.polling?.quiet).toBe(0);
     expect(createNotification).toHaveBeenCalledOnce();
-    await tick(72);
+    await tick(67);
     expect(state.polling?.quiet).toBe(1);
 });
 
@@ -433,7 +443,7 @@ it.each(['no-ci', 'failing'])(
             ci_status: status,
             review_status: 'pending',
         });
-        expect(state.polling?.quiet).toBe(6);
+        expect(state.polling?.quiet).toBe(3);
     }
 );
 
@@ -445,22 +455,22 @@ it.each(['/user', '/reviews'])(
             url.includes(endpoint)
                 ? jsonResponse({}, 429, { 'retry-after': '600' })
                 : undefined;
-        await tick(60);
+        await tick(55);
         expect(state.polling).toBeUndefined();
         const deadline = store.local[GITHUB_RATE_LIMIT_COOLDOWN_KEY];
-        expect(deadline).toMatchObject({ nextAllowedAt: at(70) });
+        expect(deadline).toMatchObject({ nextAllowedAt: at(65) });
         expect(store.app.lastSuccessfulRefreshAt).toBe(
-            new Date(at(endpoint === '/user' ? 45 : 60)).toISOString()
+            new Date(at(endpoint === '/user' ? 45 : 55)).toISOString()
         );
         gets.mockClear();
-        await tick(65);
+        await tick(60);
         await checkPullRequests();
         await checkPullRequests(true);
         await checkPullRequests(true, 'B');
         expect(gets).not.toHaveBeenCalled();
         expect(store.local[GITHUB_RATE_LIMIT_COOLDOWN_KEY]).toEqual(deadline);
         intercept = () => undefined;
-        await tick(70);
+        await tick(65);
         expect(gets).toHaveBeenCalledTimes(5);
         expect(state.polling?.quiet).toBe(0);
         expect(store.local[GITHUB_RATE_LIMIT_COOLDOWN_KEY]).toBeUndefined();
@@ -536,7 +546,7 @@ it('does not let a waking alarm block the popup or satisfy a refresh for another
     clock(52);
     await checkPullRequests();
     expect(gets).toHaveBeenCalledTimes(5);
-    expect(state.polling?.quiet).toBe(6);
+    expect(state.polling?.quiet).toBe(3);
     invalidatePullRequestSession();
     activatePullRequestSession();
     state.sessionPassword = 'another account';

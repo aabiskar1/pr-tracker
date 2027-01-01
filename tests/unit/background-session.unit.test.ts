@@ -189,14 +189,19 @@ describe('background remembered-session wiring', () => {
         }
     );
 
-    it.each([false, true])(
-        'restores a quiet schedule with deferred delivery %s in the same session read',
-        async (retryDelivery) => {
+    it.each([
+        [3, false],
+        [3, true],
+        [6, false],
+        [6, true],
+    ] as const)(
+        'restores quiet count %i and deferred delivery %s in the same session read',
+        async (quiet, retryDelivery) => {
             const checkedAt = Date.now() - 7 * 60_000;
             const schedule = {
                 anchor: checkedAt,
                 checkedAt,
-                quiet: 6,
+                quiet,
                 retryDelivery,
             };
             vi.mocked(browser.storage.session.get).mockResolvedValue({
@@ -218,6 +223,7 @@ describe('background remembered-session wiring', () => {
             expect(state.lastRefreshTime).toBe(checkedAt);
             expect(state.polling).toEqual({
                 ...schedule,
+                quiet: 3,
                 retryDelivery: false,
             });
             expect(createPeriodicAlarm).not.toHaveBeenCalled();
@@ -286,7 +292,7 @@ describe('background remembered-session wiring', () => {
             prTrackerPolling: {
                 anchor: Date.now(),
                 checkedAt: Date.now(),
-                quiet: 6,
+                quiet: 3,
                 retryDelivery: false,
             },
             rememberPasswordFlag: true,

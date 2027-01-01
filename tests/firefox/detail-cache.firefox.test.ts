@@ -261,7 +261,7 @@ it('delivers completed cards through a Firefox popup port before publishing the 
     expect(requests).toHaveLength(14);
 }, 30000);
 
-it('skips a quiet Firefox alarm and refreshes on the next due tick', async () => {
+it('keeps quiet Firefox checks ten minutes apart after the third unchanged result', async () => {
     const at = (minutes: number) =>
         Date.parse('2030-01-01T00:00:00Z') + minutes * 60_000;
     const clock = (minutes: number) =>
@@ -289,12 +289,15 @@ it('skips a quiet Firefox alarm and refreshes on the next due tick', async () =>
         await waitForSchedule(page, at(5 * count), count);
     }
     expect(requests).toHaveLength(4 * 5);
-    const previous = await readAppData(page);
-    await clock(20);
-    await fireAlarm(controller);
-    expect(await readAppData(page)).toEqual(previous);
-    await clock(25);
-    await fireAlarm(controller);
-    await waitForSchedule(page, at(25), 4);
-    expect(requests).toHaveLength(5 * 5);
+    for (const [index, t] of [20, 30, 40, 50].entries()) {
+        const previous = await readAppData(page);
+        await clock(t);
+        await fireAlarm(controller);
+        expect(await readAppData(page)).toEqual(previous);
+        expect(requests).toHaveLength((4 + index) * 5);
+        await clock(t + 5);
+        await fireAlarm(controller);
+        await waitForSchedule(page, at(t + 5), 3);
+        expect(requests).toHaveLength((5 + index) * 5);
+    }
 }, 30000);

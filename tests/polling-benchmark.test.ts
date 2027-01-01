@@ -106,6 +106,7 @@ function simulate(s: Scenario, size: number, budget: number, cap: 5 | 10 | 15) {
     let sum = 0,
         worst = 0,
         recovery: number | undefined;
+    let legacyQuiet = 0;
     // Count events in (0, end]. Follow the last interval to its next
     // successful observation only to integrate uniform arrivals up to end.
     for (let t = 1; last < end && t <= end + 30; t++) {
@@ -122,12 +123,15 @@ function simulate(s: Scenario, size: number, budget: number, cap: 5 | 10 | 15) {
                 schedule = readSchedule(schedule, now);
                 if (counted) restores++;
             }
-            // The ten-minute comparison stays at the middle tier.
-            const eligible =
-                cap === 10 && schedule?.quiet === 6
-                    ? { ...schedule, quiet: 5 }
-                    : schedule;
-            const decision = alarmDecision(eligible, now, now);
+            // Only the original proposal waits an extra tick after six
+            // unchanged checks. The ten-minute run uses the policy directly.
+            const decision = alarmDecision(
+                cap === 15 && legacyQuiet >= 6 && schedule
+                    ? { ...schedule, anchor: schedule.anchor + 5 * minute }
+                    : schedule,
+                now,
+                now
+            );
             if (cap !== 5 && decision.action !== 'refresh') {
                 if (decision.action === 'align')
                     nextAlarm = (decision.when - time(0)) / minute;
@@ -147,6 +151,7 @@ function simulate(s: Scenario, size: number, budget: number, cap: 5 | 10 | 15) {
             if (counted) requests++;
             if (persisted) writes++;
             schedule = undefined;
+            legacyQuiet = 0;
             blockedUntil = earlyLimit ? t + 25 : 85;
             continue;
         }
@@ -159,6 +164,10 @@ function simulate(s: Scenario, size: number, budget: number, cap: 5 | 10 | 15) {
             manual ? 'manual' : popup ? 'popup' : 'scheduled',
             s === 'degraded'
         );
+        if (cap === 15) {
+            if (!quiet) legacyQuiet = 0;
+            else if (alarm) legacyQuiet++;
+        }
         schedule = { anchor: now, checkedAt: now, quiet, retryDelivery: false };
         if (counted) {
             requests += s === 'firstPR' && t > 60 ? 5 : budget;
@@ -207,7 +216,7 @@ function simulate(s: Scenario, size: number, budget: number, cap: 5 | 10 | 15) {
     };
 }
 
-it('compares fixed five-minute polling, a ten-minute cap and adaptive polling', () => {
+it('compares fixed polling, the ten-minute cap and the original fifteen-minute proposal', () => {
     const rows = [
         'workload,size,cap,alarms,refreshes,skipped,GETs,saved%,extraReads,restores,writes,meanMin,maxMin,normalAfterMin',
     ];
@@ -271,6 +280,8 @@ it('compares fixed five-minute polling, a ten-minute cap and adaptive polling', 
                     expect(requests).toBe(fixed.requests);
                 if (s === 'quietHour' && size)
                     expect(operations).toBe(cap === 5 ? 12 : 7);
+                if (s === 'quietDay' && size)
+                    expect(operations).toBe({ 5: 96, 10: 49, 15: 35 }[cap]);
                 if (s === 'resumes') expect(recovery).toBe(cap);
                 if (s === 'firstPR') expect(recovery).toBe(5);
                 if (s === 'limited' || s === 'earlyLimits')

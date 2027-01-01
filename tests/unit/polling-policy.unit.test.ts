@@ -15,7 +15,7 @@ const time = new Date(now).toISOString();
 const schedule: PollingSchedule = {
     anchor: now,
     checkedAt: now,
-    quiet: 6,
+    quiet: 3,
     retryDelivery: false,
 };
 const pr: PullRequest = {
@@ -126,7 +126,7 @@ describe('authoritative PR activity', () => {
 });
 
 describe('quiet check policy', () => {
-    it('requires a matching trustworthy baseline and saturates at six', () => {
+    it('requires a matching trustworthy baseline and saturates at three', () => {
         let quiet = nextQuietChecks(
             undefined,
             previous,
@@ -135,15 +135,8 @@ describe('quiet check policy', () => {
             false
         );
         expect(quiet).toBe(0);
-        for (const [count, minutes] of [
-            [1, 5],
-            [2, 5],
-            [3, 10],
-            [4, 10],
-            [5, 10],
-            [6, 15],
-            [6, 15],
-        ] as const) {
+        expect(intervalMs(quiet)).toBe(5 * minute);
+        for (let count = 1; count <= 12; count++) {
             quiet = nextQuietChecks(
                 { ...schedule, quiet },
                 previous,
@@ -151,8 +144,8 @@ describe('quiet check policy', () => {
                 'scheduled',
                 false
             );
-            expect(quiet).toBe(count);
-            expect(intervalMs(quiet)).toBe(minutes * minute);
+            expect(quiet).toBe(Math.min(count, 3));
+            expect(intervalMs(quiet)).toBe((count < 3 ? 5 : 10) * minute);
         }
         for (const data of [
             { ...previous, snapshotQuery: null },
@@ -166,9 +159,9 @@ describe('quiet check policy', () => {
     });
 
     it('only credits scheduled observations, and resets on manual or popup activity', () => {
-        const partial = { ...schedule, quiet: 4 };
+        const partial = { ...schedule, quiet: 2 };
         expect(nextQuietChecks(partial, previous, [pr], 'popup', false)).toBe(
-            4
+            2
         );
         expect(
             nextQuietChecks(partial, previous, [other], 'popup', false)
@@ -207,8 +200,8 @@ describe('quiet check policy', () => {
                 'scheduled',
                 false
             );
-            expect(quiet).toBe(usable ? 6 : null);
-            expect(intervalMs(quiet)).toBe((usable ? 15 : 5) * minute);
+            expect(quiet).toBe(usable ? 3 : null);
+            expect(intervalMs(quiet)).toBe((usable ? 10 : 5) * minute);
         }
     );
 
@@ -251,6 +244,19 @@ describe('alarm timing and session metadata', () => {
         expect(readSchedule(value, now)).toBeUndefined();
     });
 
+    it.each([4, 5, 6])(
+        'caps a previously stored count of %i without losing the delivery hint',
+        (quiet) => {
+            const restored = readSchedule(
+                { ...schedule, quiet, retryDelivery: true },
+                now + 5 * minute
+            );
+            expect(restored).toEqual({ ...schedule, retryDelivery: true });
+            const due = now + 10 * minute;
+            expect(alarmDecision(restored, due, due).action).toBe('refresh');
+        }
+    );
+
     it('recovers after a backwards jump, overdue wake or stale session data', () => {
         expect(readSchedule(schedule, now + 10 * minute)).toEqual(schedule);
         expect(readSchedule(schedule, now + 60 * minute)).toBeUndefined();
@@ -264,7 +270,7 @@ describe('alarm timing and session metadata', () => {
 
     it('does not drift by a tick for late completion, timer jitter or a delayed alarm', () => {
         const slow = { ...schedule, checkedAt: now + 50_000 };
-        const tick = now + 15 * minute;
+        const tick = now + 10 * minute;
         expect(alarmDecision(slow, tick, tick + 2000)).toEqual({
             action: 'refresh',
             tick,
@@ -281,8 +287,8 @@ describe('alarm timing and session metadata', () => {
 
     it.each([
         [0, 5],
+        [2, 5],
         [3, 10],
-        [6, 15],
     ])(
         'aligns only the last tick before an off-cycle deadline at count %i',
         (quiet, minutes) => {

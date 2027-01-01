@@ -3,23 +3,28 @@ import type { AppData, PullRequest } from '../types';
 
 export const POLL_MINUTES = 5;
 export const POLL_MS = POLL_MINUTES * 60_000;
-const QUIET_CHECKS = 3;
-const MAX_QUIET_CHECKS = 6;
+const MAX_QUIET_CHECKS = 3;
 const ALARM_TOLERANCE_MS = 5000;
 
 const scheduleSchema = z.object({
     anchor: z.number().int().positive(),
     checkedAt: z.number().int().positive(),
-    // A fallback result can be published but cannot establish inactivity.
-    quiet: z.number().int().min(0).max(MAX_QUIET_CHECKS).nullable(),
+    // Earlier builds stored counts up to six. Keep their timing and delivery
+    // hint, but cap the count on read. Null marks an unreliable baseline.
+    quiet: z
+        .number()
+        .int()
+        .min(0)
+        .max(6)
+        .transform((count) => Math.min(count, MAX_QUIET_CHECKS))
+        .nullable(),
     retryDelivery: z.boolean(),
 });
 
 export type PollingSchedule = z.infer<typeof scheduleSchema>;
 
 export function intervalMs(quiet: PollingSchedule['quiet']): number {
-    if (quiet === null || quiet < QUIET_CHECKS) return POLL_MS;
-    return quiet < MAX_QUIET_CHECKS ? 2 * POLL_MS : 3 * POLL_MS;
+    return quiet === MAX_QUIET_CHECKS ? 2 * POLL_MS : POLL_MS;
 }
 
 export function readSchedule(value: unknown, now: number) {

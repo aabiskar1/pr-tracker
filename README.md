@@ -79,12 +79,14 @@ See [search and filtering](docs/assets/readme/search-light.png),
 4. Use Refresh whenever needed. Opening the popup can refresh results after
    five minutes, even when background checks have slowed down.
 
-While unlocked, PR Tracker starts by checking every five minutes. After three
-unchanged background checks it checks every ten minutes, then every fifteen
-after six. Activity, running CI, an empty dashboard or a manual refresh brings
-it back to five minutes. During quiet periods it can take up to fifteen minutes
-to discover a new PR and notify you. Browser scheduling and GitHub rate limits
-can delay checks further.
+While unlocked, PR Tracker checks every five minutes. After three consecutive
+background checks with complete, unchanged results, the interval increases to
+ten minutes. New activity or a manual refresh resets the interval to five
+minutes. Checks also stay five minutes apart while CI is running, review or
+CI data is unavailable, or the dashboard is empty.
+
+During quiet periods it can take up to ten minutes to discover a new PR and
+notify you. Browser scheduling and GitHub rate limits can delay checks further.
 
 **Reviewed** is enabled by default, including after upgrading. It includes open
 PRs reviewed by **you**, whether you approved, requested changes, or submitted

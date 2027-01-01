@@ -505,8 +505,7 @@ ticks, the last early tick realigns the same alarm. Missed checks never queue.
 | Consecutive unchanged scheduled checks | Background target |
 | -------------------------------------- | ----------------- |
 | 0–2                                    | 5 minutes         |
-| 3–5                                    | 10 minutes        |
-| 6 (saturated)                          | 15 minutes        |
+| 3 (counter capped)                     | 10 minutes        |
 
 The guarded encrypted update compares the full, unfiltered lists by PR ID
 before replacing the previous snapshot. Membership, title, URL, repository,
@@ -529,14 +528,16 @@ can fetch again. Large searches can hit a limit before any quiet streak forms.
 Only an owned successful commit can advance the schedule. A remembered
 session stores the tick, successful timestamp, count (null for unreliable
 results) and a delivery retry flag in `storage.session`. These travel with
-the existing password read. There are no PRs, account identifiers or queries
-in this record. Other unlocks use memory only. Earlier deadlines and new
-pending deliveries invalidate the old record before publication so a worker
-restart can recover from the encrypted data. Missing, stale, future or invalid
-records and failed schedule writes fall back to normal polling. Sign-in,
-credential replacement, sign-out, expiry and reset discard the old schedule.
+the existing password read. Restoring an older count of four to six caps it
+at three and preserves the timestamps and delivery flag. The record contains
+no PRs, account identifiers or queries. Other unlocks use memory only.
+Earlier deadlines and new pending deliveries invalidate the old record before
+publication so a worker restart can recover from the encrypted data.
+Missing, stale, future or invalid records and failed schedule writes fall
+back to normal polling. Sign-in, credential replacement, sign-out, expiry
+and reset discard the old schedule.
 
-Quiet periods can delay discovery and therefore notification by up to fifteen
+Quiet periods can delay discovery and therefore notification by up to ten
 minutes, plus browser delays, refresh time and any GitHub cooldown. A skipped
 tick can still retry a previously throttled or failed delivery from encrypted
 state without a GitHub request. With no retry due the skip avoids decryption.

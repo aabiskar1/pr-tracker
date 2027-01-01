@@ -118,22 +118,28 @@ refreshes still request every detail and independently check reviews and CI.
 
 ## Adaptive background polling
 
-`polling-policy.unit.test.ts` covers comparison, thresholds, clock changes
-and alarm alignment. `adaptive-polling.unit.test.ts` runs the alarm handler,
-manager and REST scheduler with fake time, including races, failure, session
-reload and deferred notification delivery. Against `0df09dd` and this branch,
-the same fixture counted intercepted GETs across 12 alarms in a quiet hour.
-Each non-empty size went from 12 complete refreshes to 7, including 7 session
-writes. The five skips did no storage, badge or popup work. An empty search
-retained all 12 refreshes. Run the `across a quiet hour` cases to repeat.
+`polling-policy.unit.test.ts` covers comparison, the three-check threshold,
+older session records, clock changes and alarm alignment.
+`adaptive-polling.unit.test.ts` runs the alarm handler, manager and REST
+scheduler with fake time, including races, failures and deferred delivery.
+The same fixture counted intercepted GETs on `0df09dd` and this branch
+across 12 alarms in a quiet hour.
+Each non-empty size went from 12 complete refreshes to 7, at minutes 5, 10,
+15, 25, 35, 45 and 55. The count stops at three unchanged checks. The seven
+refreshes each wrote one session record. The five skips did no storage, badge
+or popup work. An empty search retained all 12 refreshes. Run the
+`across a quiet hour` cases to repeat.
 
 | PRs           |   0 |   1 |   5 |  10 |  20 |    40 |   100 |   250 |    500 |  1,000 |
 | ------------- | --: | --: | --: | --: | --: | ----: | ----: | ----: | -----: | -----: |
 | Fixed GETs    |  24 |  60 | 204 | 384 | 744 | 1,464 | 3,624 | 9,048 | 18,072 | 36,132 |
 | Adaptive GETs |  24 |  35 | 119 | 224 | 434 |   854 | 2,114 | 5,278 | 10,542 | 21,077 |
 
-Chrome and Firefox tests fire real alarms with a controlled background clock
-and intercepted GitHub responses. Worker restarts are simulated in unit tests.
+Extending the fixture to 96 alarms over eight hours gave 49 checks for each
+non-empty size, down from 96 with fixed polling. The original proposal
+(`1f5dc1b`) made 35. The worker restart test restores the session on every
+tick over the same eight hours with one PR. Chrome and Firefox tests fire
+real alarms with a controlled background clock and intercepted responses.
 
 Run the optional scheduling comparison with
 `npx vitest run tests/polling-benchmark.test.ts`. It prints CSV for each
@@ -149,22 +155,24 @@ memory-only unlock. Other cases finish within a remembered session. Mean
 discovery wait assumes a hypothetical arrival uniformly distributed over the
 run, measured to the next successful check, including across the end boundary.
 The maximum is the longest gap. Both are in minutes and exclude delivery time.
+The ten-minute column uses the production policy. The benchmark alone models
+the original proposal to wait fifteen minutes after six unchanged checks.
 
-| Scenario                          | Fixed checks | 10 min cap | 15 min cap | GETs saved at 15 min | Mean / max wait at 15 min |
-| --------------------------------- | -----------: | ---------: | ---------: | -------------------: | ------------------------: |
-| Quiet, 1 h                        |           12 |          7 |          7 |                41.7% |                 5.00 / 15 |
-| Quiet, 8 h                        |           96 |         49 |         35 |                63.5% |                 7.19 / 15 |
-| Quiet, 24 h                       |          288 |        145 |         99 |                65.6% |                 7.40 / 15 |
-| Empty, 8 h                        |           96 |         96 |         96 |                   0% |                  2.50 / 5 |
-| Active or degraded, 2 h           |           24 |         24 |         24 |                   0% |                  2.50 / 5 |
-| New PR after minute 105, 3 h      |           36 |         21 |         18 |                  50% |                 5.83 / 15 |
-| CI completes after minute 20, 2 h |           24 |         16 |         14 |                41.7% |                 5.42 / 15 |
-| First PR after minute 60, 2 h     |           24 |         20 |         19 |                29.8% |                 3.75 / 15 |
-| Manual at 52, 2 h                 |           25 |         15 |         14 |                  44% |                 5.00 / 15 |
-| Popup at 47 and 52, 2 h           |           24 |         13 |         11 |                54.2% |                 6.25 / 15 |
-| Rate limit, 2 h (one PR)          |           20 |         14 |         13 |                36.5% |                 9.38 / 40 |
-| Repeated early limits, 2 h        |            8 |          8 |          8 |                   0% |                15.00 / 30 |
-| Mixed, 8 h                        |           96 |         75 |         73 |                24.0% |                 4.06 / 15 |
+| Scenario                          | Fixed checks | 10 min cap | 15 min trial | GETs saved at 10 min | Mean / max wait at 10 min |
+| --------------------------------- | -----------: | ---------: | -----------: | -------------------: | ------------------------: |
+| Quiet, 1 h                        |           12 |          7 |            7 |               41.67% |                 4.58 / 10 |
+| Quiet, 8 h                        |           96 |         49 |           35 |               48.96% |                 4.95 / 10 |
+| Quiet, 24 h                       |          288 |        145 |           99 |               49.65% |                 4.98 / 10 |
+| Empty, 8 h                        |           96 |         96 |           96 |                   0% |                  2.50 / 5 |
+| Active or degraded, 2 h           |           24 |         24 |           24 |                   0% |                  2.50 / 5 |
+| New PR after minute 105, 3 h      |           36 |         21 |           18 |               41.67% |                 4.58 / 10 |
+| CI completes after minute 20, 2 h |           24 |         16 |           14 |               33.33% |                 4.17 / 10 |
+| First PR after minute 60, 2 h     |           24 |         20 |           19 |               23.81% |                 3.33 / 10 |
+| Manual at 52, 2 h                 |           25 |         15 |           14 |                  40% |                 4.38 / 10 |
+| Popup at 47 and 52, 2 h           |           24 |         13 |           11 |               45.83% |                 4.67 / 10 |
+| Rate limit, 2 h (one PR)          |           20 |         14 |           13 |               31.25% |                 6.88 / 30 |
+| Repeated early limits, 2 h        |            8 |          8 |            8 |                   0% |                15.00 / 30 |
+| Mixed, 8 h                        |           96 |         75 |           73 |               21.88% |                 3.59 / 10 |
 
 Counts include user checks and failed user lookups. One scenario returns
 429 from minute 60 until 85. The other limits minutes 5, 35, 65 and 95 for
@@ -176,12 +184,14 @@ Off-cycle checks and newly pending delivery can also clear the previous
 record. The CSV includes these operations, skips and minutes to resume normal
 checks after a change or cooldown expiry (longest delay for the mixed day).
 
-A new match just after minute 105 takes 5, 10 or 15 minutes to discover and
-restore normal polling. An empty dashboard finds its first match within five.
-Over eight quiet hours the ten-minute cap averages 4.95 minutes to discovery
-versus 2.50 fixed and 7.19 adaptive. Large searches might reach a GitHub
-cooldown before they qualify for any savings. Dashboard sizes are sensitivity
-tests and give no evidence about actual usage.
+A match just after minute 105 waits almost ten minutes for discovery and
+the return to five-minute checks. An empty dashboard finds its first match
+within five. Over eight quiet hours, mean discovery time is 2.50 minutes
+with fixed polling, 4.95 with the ten-minute cap and 7.19 in the original
+trial. The ten-minute cap limits the extra wait while still saving nearly
+half the requests. The longer interval saved only two more checks on the
+mixed day. Large searches can hit a cooldown before any savings. These
+fixtures give no evidence about actual workload sizes.
 
 ## Progressive loading
 
