@@ -122,6 +122,16 @@ function listen() {
     return { sent, cards, batches, port, first: first.promise };
 }
 
+it('opens no preview for invalid submissions or a saved issue search', async () => {
+    const popup = listen();
+    const fetch = installFetch(() => jsonResponse({}, 500));
+    await checkPullRequests(true, 'abcd');
+    fixture.data.preferences!.customQuery = 'is:issue';
+    await checkPullRequests();
+    expect(popup.sent).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+});
+
 const passing = () =>
     jsonResponse({
         total_count: 1,

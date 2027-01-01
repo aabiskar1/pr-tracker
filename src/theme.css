@@ -80,7 +80,8 @@ a:hover {
 }
 
 .screen-prlist .filter-bar-container {
-    min-height: 105px;
+    --query-error: var(--destructive);
+    min-height: calc(105px + var(--query-feedback-height, 0px));
     background: var(--popup-surface);
     color: var(--popup-filter-foreground);
     border-color: var(--popup-border);
@@ -243,6 +244,37 @@ a:hover {
     height: 29px;
     padding-top: 0.35rem;
     padding-bottom: 0.35rem;
+}
+
+/* Preserve the panel's existing row spacing. Only expand the minimum
+   for visible feedback (one or two lines plus the gap). */
+.screen-prlist .filter-bar-container:has(#custom-query-error) {
+    --query-feedback-height: 1.25rem;
+}
+
+.screen-prlist .filter-bar-container:has(#custom-query-error .query-recovery) {
+    --query-feedback-height: 2.25rem;
+}
+
+[data-theme='dark'] .screen-prlist .filter-bar-container {
+    --query-error: var(--popup-error-border);
+}
+
+.screen-prlist #custom-query-error {
+    color: var(--query-error);
+}
+
+.screen-prlist .custom-query-input[aria-invalid='true'] {
+    border-color: color-mix(
+        in srgb,
+        var(--query-error) 80%,
+        var(--popup-surface)
+    );
+}
+
+.screen-prlist .custom-query-input[aria-invalid='true']:focus-visible {
+    outline: 2px solid var(--query-error);
+    outline-offset: -1px;
 }
 
 .screen-auth input[data-slot='input'] {

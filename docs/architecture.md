@@ -107,7 +107,7 @@ move to framework-independent functions when those areas are changed, but this
 document does not prescribe an unscoped rewrite.
 
 Manual refresh, save and reset each use one `CHECK_PRS` message. An omitted
-query follows the latest selection, a non-empty string saves a custom query
+query follows the latest selection, a valid string saves a custom query
 and `null` restores the default searches. The response settles the request
 even on failure or cooldown. An edit made while a saved selection decrypts
 stays in the query input. Encrypted storage changes drive reloads. A
@@ -116,6 +116,15 @@ preference change can trigger one before a successful snapshot arrives.
 loads are serialized locally, with at most one trailing pass when another
 committed storage change arrives during an active decrypt, so later states are
 not lost and decrypt work never runs in parallel.
+
+The popup and refresh manager share a local check for a positive, standalone
+`is:pr` or `type:pr`, excluding quoted text and rejecting positive issue
+qualifiers. An invalid selection returns `invalid-query` before taking refresh
+ownership. Implicit checks validate the decrypted preference before starting
+a preview or fetching the user. A legacy invalid query stays encrypted and
+editable across sessions. It cannot advance the snapshot, notification
+baseline or quiet count. GitHub checks the remaining syntax. A custom search
+HTTP 422 gives popup guidance without sending a desktop notification.
 
 ### Completed cards during a refresh
 
@@ -340,6 +349,13 @@ been collected or at GitHub's documented 1,000-result search ceiling (10
 pages). An HTTP, network, invalid-JSON, malformed-response, or
 `incomplete_results` failure on any page fails the complete refresh rather than
 persisting a truncated result set.
+
+Pagination counts raw rows, including duplicates and ordinary issues.
+[GitHub issue search](https://docs.github.com/en/rest/search/search#search-issues-and-pull-requests)
+uses issue API URLs for PRs too. Without a `pull_request` field we require
+a numeric ID and matching issue number, API URL and `/issues/` browser URL
+to skip a row. Ambiguous rows and invalid PR detail URLs fail the refresh.
+A complete result with zero PRs commits an empty notification baseline.
 
 The collected search results are deduplicated by canonical PR API URL before
 per-PR requests begin. A reusable promise pool runs at most four per-PR work

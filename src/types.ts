@@ -1,11 +1,5 @@
 export type CIStatus = 'passing' | 'failing' | 'pending' | 'no-ci' | 'unknown';
 
-export type GitHubIssueSearchItem = {
-    pull_request?: {
-        url: string;
-    };
-};
-
 export type GitHubReview = {
     state: string;
     user: {

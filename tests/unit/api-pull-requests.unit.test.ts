@@ -514,6 +514,135 @@ describe('fetchPullRequests search and transformation behavior', () => {
         });
     });
 
+    const issue = {
+        id: 101,
+        number: 7,
+        url: 'https://api.github.com/repos/acme/repo/issues/7',
+        html_url: 'https://github.com/acme/repo/issues/7',
+    };
+
+    it.each([
+        { items: [issue], ids: [] },
+        { items: [issue, searchItem(2), searchItem(2)], ids: [2] },
+    ])('keeps only PRs in a complete search %#', async ({ items, ids }) => {
+        const notify = createNotificationMock();
+        const fetch = installFetch((url) =>
+            isSearchUrl(url)
+                ? jsonResponse({
+                      items,
+                      total_count: items.length,
+                      incomplete_results: false,
+                  })
+                : successfulSupportingResponse(url)
+        );
+        const result = await fetchPullRequests(
+            TOKEN,
+            USER,
+            'is:pr abcd',
+            notify
+        );
+        expect(notify).not.toHaveBeenCalled();
+        expect(expectSuccessfulPullRequests(result).map((pr) => pr.id)).toEqual(
+            ids
+        );
+        expect(fetch).toHaveBeenCalledTimes(1 + 3 * ids.length);
+    });
+
+    it('counts raw issues and duplicates before deciding whether to fetch another page', async () => {
+        const fetch = installFetch((url) => {
+            if (!isSearchUrl(url)) return successfulSupportingResponse(url);
+            const page = Number(new URL(url).searchParams.get('page'));
+            const items =
+                page === 1
+                    ? Array(100).fill(issue)
+                    : page === 2
+                      ? [...Array(99).fill(issue), searchItem(7)]
+                      : [searchItem(7), searchItem(8)];
+            return jsonResponse({
+                items,
+                total_count: 202,
+                incomplete_results: false,
+            });
+        });
+        const result = await fetchPullRequests(
+            TOKEN,
+            USER,
+            'is:pr',
+            createNotificationMock()
+        );
+        expect(expectSuccessfulPullRequests(result).map((pr) => pr.id)).toEqual(
+            [7, 8]
+        );
+        expect(fetch).toHaveBeenCalledTimes(9);
+    });
+
+    it.each([
+        null,
+        {},
+        { id: 12 },
+        { ...issue, html_url: 'https://github.com/acme/repo/pull/7' },
+        { ...issue, number: 13 },
+        { ...issue, id: -1 },
+        { ...issue, pull_request: null },
+        { ...issue, pull_request: {} },
+        { ...issue, pull_request: { url: '' } },
+        {
+            pull_request: {
+                url: 'https://example.org/repos/acme/repo/pulls/1',
+            },
+        },
+    ])('rejects ambiguous search item %# before enrichment', async (item) => {
+        const fetch = installFetch((url) =>
+            isSearchUrl(url)
+                ? jsonResponse({
+                      items: [searchItem(1), item],
+                      total_count: 2,
+                      incomplete_results: false,
+                  })
+                : successfulSupportingResponse(url)
+        );
+        expect(
+            await fetchPullRequests(
+                TOKEN,
+                USER,
+                'is:pr',
+                createNotificationMock()
+            )
+        ).toEqual({ status: 'failure' });
+        expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it.each(['is:pr', undefined])(
+        'scopes 422 feedback to custom search %s',
+        async (query) => {
+            installFetch(() =>
+                jsonResponse(
+                    {
+                        message: 'Validation Failed',
+                        errors: [{ message: 'private-details' }],
+                    },
+                    422
+                )
+            );
+            const notify = createNotificationMock();
+            expect(await fetchPullRequests(TOKEN, USER, query, notify)).toEqual(
+                { status: 'failure' }
+            );
+            if (query) expect(notify).not.toHaveBeenCalled();
+            expect(browser.runtime.sendMessage).toHaveBeenCalledWith({
+                type: 'SHOW_ERROR',
+                message: query
+                    ? expect.stringContaining('Check your query')
+                    : expect.stringContaining('422'),
+            });
+            expect(
+                JSON.stringify(
+                    vi.mocked(browser.runtime.sendMessage).mock.calls
+                )
+            ).not.toContain('private-details');
+        }
+    );
+
     it('reports a custom-search network failure', async () => {
         const createNotification = createNotificationMock();
 

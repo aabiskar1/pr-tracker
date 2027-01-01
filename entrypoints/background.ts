@@ -177,8 +177,8 @@ export default defineBackground(() => {
                 return true;
             }
             checkPullRequests(isManualRefresh, customQueryFromMsg)
-                .then(() => {
-                    sendResponse(true);
+                .then((error) => {
+                    sendResponse(error ?? true);
                 })
                 .catch((error) => {
                     console.error('Error checking PRs:', error);

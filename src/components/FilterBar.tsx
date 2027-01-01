@@ -1,3 +1,4 @@
+import { CircleAlert } from 'lucide-react';
 import {
     FaSort,
     FaFilter,
@@ -20,6 +21,7 @@ type FilterBarProps = {
     onReset: () => void;
     sortOption: SortOption;
     customQueryInput: string;
+    queryError?: string;
     setCustomQueryInput: (v: string) => void;
     handleSaveCustomQuery: () => void;
     handleResetCustomQuery: () => void;
@@ -41,6 +43,7 @@ export function FilterBar({
     onReset,
     sortOption,
     customQueryInput,
+    queryError,
     setCustomQueryInput,
     handleSaveCustomQuery,
     handleResetCustomQuery,
@@ -48,6 +51,10 @@ export function FilterBar({
     customQuery,
     isRefreshBusy,
 }: FilterBarProps) {
+    const canSaveQuery =
+        !isRefreshBusy &&
+        !!customQueryInput.trim() &&
+        customQueryInput !== customQuery;
     const handleFilterChange = (
         key: keyof FilterState,
         value: boolean | string | ReviewStatus[] | CIStatus[]
@@ -314,8 +321,8 @@ export function FilterBar({
                     </div>
                 </div>
             </div>
-            {/* Right side: Sort dropdown and custom query */}
-            <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+            {/* Share the controls row with the form, keeping feedback in its own row. */}
+            <div className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-x-[0.4rem] w-full sm:w-auto min-w-0">
                 {/* Reset Filters Button */}
                 <Button
                     type="button"
@@ -348,43 +355,77 @@ export function FilterBar({
                     </div>
                 </div>
                 {/* Custom Query Input */}
-                <div className="flex flex-row items-center gap-2 flex-1 min-w-[220px] min-w-0">
-                    <Input
-                        type="text"
-                        className="custom-query-input min-w-[200px] text-xs"
-                        placeholder="Custom GitHub PR search (e.g. is:open is:pr user:myorg)"
-                        value={customQueryInput}
-                        onChange={(e) => setCustomQueryInput(e.target.value)}
-                        aria-label="Custom GitHub search query"
-                        name="custom-github-search-query"
-                        autoComplete="off"
-                    />
-                    <Button
-                        size="sm"
-                        className="min-w-[48px]"
-                        onClick={handleSaveCustomQuery}
-                        disabled={
-                            isRefreshBusy ||
-                            !customQueryInput.trim() ||
-                            customQueryInput === customQuery
-                        }
-                        aria-label="Save custom search query"
-                    >
-                        Save
-                    </Button>
-                    {isCustomQueryActive && (
+                <form
+                    className="row-span-2 grid grid-rows-subgrid min-w-0"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!canSaveQuery) return;
+                        event.currentTarget.querySelector('input')?.focus();
+                        handleSaveCustomQuery();
+                    }}
+                >
+                    <div className="flex items-center gap-2 min-w-0">
+                        <Input
+                            type="text"
+                            className="custom-query-input min-w-[200px] text-xs"
+                            placeholder="Custom GitHub PR search (e.g. is:open is:pr user:myorg)"
+                            value={customQueryInput}
+                            onChange={(e) =>
+                                setCustomQueryInput(e.target.value)
+                            }
+                            aria-invalid={queryError ? true : undefined}
+                            aria-describedby={
+                                queryError ? 'custom-query-error' : undefined
+                            }
+                            aria-label="Custom GitHub search query"
+                            name="custom-github-search-query"
+                            autoComplete="off"
+                        />
                         <Button
-                            variant="secondary"
                             size="sm"
                             className="min-w-[48px]"
-                            onClick={handleResetCustomQuery}
-                            disabled={isRefreshBusy}
-                            aria-label="Reset to default search"
+                            type="submit"
+                            disabled={!canSaveQuery}
+                            aria-label="Save custom search query"
                         >
-                            Reset
+                            Save
                         </Button>
+                        {isCustomQueryActive && (
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                className="min-w-[48px]"
+                                onClick={handleResetCustomQuery}
+                                disabled={isRefreshBusy}
+                                aria-label="Reset to default search"
+                            >
+                                Reset
+                            </Button>
+                        )}
+                    </div>
+                    {queryError && (
+                        <p
+                            id="custom-query-error"
+                            role="alert"
+                            className="mt-1 flex items-start gap-1 text-xs text-left [contain:inline-size]"
+                        >
+                            <CircleAlert
+                                aria-hidden="true"
+                                size={14}
+                                className="mt-px shrink-0"
+                            />
+                            <span>
+                                {queryError}
+                                {customQueryInput === customQuery && (
+                                    <span className="query-recovery block">
+                                        {' '}
+                                        Edit and save it or choose Reset.
+                                    </span>
+                                )}
+                            </span>
+                        </p>
                     )}
-                </div>
+                </form>
             </div>
         </div>
     );

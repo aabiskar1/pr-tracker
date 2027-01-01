@@ -110,6 +110,20 @@ before the first successful check it shows **Not checked yet**.
 PR Tracker operates no separate backend. See the
 [architecture guide](docs/architecture.md) for the data flow and storage details.
 
+### Custom searches
+
+Include `is:pr` or `type:pr` in a [GitHub search](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests).
+For example, try `is:pr review-requested:@me`, `repo:aabiskar1/pr-tracker type:pr`
+or `is:pr "fix authentication"`. Broad searches can take a while to load.
+
+Choose **Save** or press Enter. Quoted text and exclusions such as `-is:pr`
+don't count. Remove any `is:issue` or `type:issue` qualifier. An invalid entry
+stays editable and leaves your saved search and cards alone.
+
+If an older saved search fails this check, tracking pauses. Edit and save it
+or choose **Reset** to restore the default dashboard. Cached cards stay
+available. A complete search with no matches shows **No pull requests found**.
+
 ## Privacy & Security
 
 - Your PAT and cached app data, including PR data and account preferences,

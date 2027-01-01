@@ -580,6 +580,14 @@ describe('background PR polling and notification decisions', () => {
         expect(state.isCheckingPRs).toBe(false);
     });
 
+    it('keeps an empty legacy preference on the default dashboard', async () => {
+        storedData = appData({ preferences: { customQuery: '' } });
+        await checkPullRequests();
+        expect(vi.mocked(fetchPullRequests).mock.calls[0]?.[2]).toBeUndefined();
+        expect(storedData.lastSuccessfulRefreshAt).toBeDefined();
+        expect(storedData.preferences?.customQuery).toBe('');
+    });
+
     it('uses an explicit message query instead of the persisted custom query', async () => {
         storedData = appData({
             preferences: { customQuery: 'is:pr org:stored' },
@@ -605,16 +613,19 @@ describe('background PR polling and notification decisions', () => {
             storedData = appData({
                 pullRequests: original,
                 oldPullRequests: original,
-                preferences: { customQuery: 'A', notificationsEnabled: true },
+                preferences: {
+                    customQuery: 'is:pr A',
+                    notificationsEnabled: true,
+                },
                 pendingNotificationPullRequestIds: [1, 2],
                 lastSuccessfulRefreshAt: '2030-06-01T00:00:00.000Z',
             });
         });
 
         it.each([
-            ['A', 'B'],
-            ['A', null],
-            [null, 'B'],
+            ['is:pr A', 'is:pr B'],
+            ['is:pr A', null],
+            [null, 'is:pr B'],
         ] as const)(
             'silently replaces %s with %s, including overlapping pending IDs',
             async (from, to) => {
@@ -651,7 +662,7 @@ describe('background PR polling and notification decisions', () => {
             }
         );
 
-        it.each(['A', '  A  '])(
+        it.each(['is:pr A', '  is:pr A  '])(
             'keeps a legacy baseline when saving the same search "%s"',
             async (query) => {
                 delete storedData.lastSuccessfulRefreshAt;
@@ -674,13 +685,44 @@ describe('background PR polling and notification decisions', () => {
             }
         );
 
+        it('does not retire a valid refresh or touch encrypted data on invalid input', async () => {
+            const pending = deferred<ReturnType<typeof successfulFetch>>();
+            vi.mocked(fetchPullRequests).mockReturnValueOnce(pending.promise);
+            const active = checkPullRequests(true);
+            await vi.waitFor(() =>
+                expect(fetchPullRequests).toHaveBeenCalledOnce()
+            );
+            const before = structuredClone(storedData);
+            vi.clearAllMocks();
+            expect(await checkPullRequests(true, 'is:issue')).toMatchObject({
+                status: 'invalid-query',
+                reason: 'issue',
+            });
+            expect(checkPullRequests()).toBe(active);
+            expect(storedData).toEqual(before);
+            for (const fn of [
+                decryptAppData,
+                encryptAppData,
+                decryptToken,
+                fetchPullRequests,
+                setBadgeText,
+                createNotification,
+                clearGitHubRateLimitCooldown,
+                getActiveGitHubRateLimitCooldown,
+            ])
+                expect(fn).not.toHaveBeenCalled();
+            pending.resolve(successfulFetch(replacement));
+            await active;
+            expect(storedData.pullRequests).toEqual(replacement);
+        });
+
         it('switches A to B and back to A silently even outside the notification throttle', async () => {
             vi.mocked(fetchPullRequests)
                 .mockResolvedValueOnce(successfulFetch(replacement))
                 .mockResolvedValueOnce(successfulFetch(original));
-            await checkPullRequests(true, 'B');
+            await checkPullRequests(true, 'is:pr B');
             vi.advanceTimersByTime(constants.NOTIFICATION_THROTTLE_MS);
-            await checkPullRequests(true, 'A');
+            await checkPullRequests(true, 'is:pr A');
 
             expect(storedData.oldPullRequests).toEqual(original);
             expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
@@ -688,7 +730,7 @@ describe('background PR polling and notification decisions', () => {
         });
 
         it('notifies after restoring a successful empty baseline without first-run opt-in', async () => {
-            await checkPullRequests(true, 'B');
+            await checkPullRequests(true, 'is:pr B');
             expect(storedData.oldPullRequests).toEqual([]);
             expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
             expect(storedData.lastSuccessfulRefreshAt).toBe(
@@ -723,11 +765,14 @@ describe('background PR polling and notification decisions', () => {
                     .mockResolvedValueOnce(result)
                     .mockResolvedValueOnce(successfulFetch(replacement));
 
-                await checkPullRequests(true, 'B');
+                await checkPullRequests(true, 'is:pr B');
                 expect(storedData).toEqual({
                     ...before,
-                    preferences: { ...before.preferences, customQuery: 'B' },
-                    snapshotQuery: 'A',
+                    preferences: {
+                        ...before.preferences,
+                        customQuery: 'is:pr B',
+                    },
+                    snapshotQuery: 'is:pr A',
                 });
                 expect(
                     await replayPendingPullRequestNotificationsForActiveSession()
@@ -794,7 +839,7 @@ describe('background PR polling and notification decisions', () => {
 
         it('does not replay a replacement on re-enable, but replays later discoveries once', async () => {
             storedData.preferences = {
-                customQuery: 'A',
+                customQuery: 'is:pr A',
                 notificationsEnabled: false,
             };
             vi.mocked(createNotification).mockResolvedValueOnce('disabled');
@@ -803,7 +848,7 @@ describe('background PR polling and notification decisions', () => {
                 .mockResolvedValueOnce(
                     successfulFetch([...replacement, pullRequest(4)])
                 );
-            await checkPullRequests(true, 'B');
+            await checkPullRequests(true, 'is:pr B');
             expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
             vi.advanceTimersByTime(4000);
             await checkPullRequests(true);
@@ -822,7 +867,7 @@ describe('background PR polling and notification decisions', () => {
             expect(storedData.pendingNotificationPullRequestIds).toEqual([]);
         });
 
-        it.each(['A', 'C'])(
+        it.each(['is:pr A', 'is:pr C'])(
             'ignores a late B and compares only with the committed owner when selecting %s',
             async (latest) => {
                 const pending = deferred<ReturnType<typeof successfulFetch>>();
@@ -831,11 +876,11 @@ describe('background PR polling and notification decisions', () => {
                     .mockReturnValueOnce(pending.promise)
                     .mockResolvedValueOnce(successfulFetch(current));
 
-                const b = checkPullRequests(true, 'B');
+                const b = checkPullRequests(true, 'is:pr B');
                 await vi.waitFor(() =>
                     expect(fetchPullRequests).toHaveBeenCalledOnce()
                 );
-                expect(storedData.snapshotQuery).toBe('A');
+                expect(storedData.snapshotQuery).toBe('is:pr A');
                 const newest = checkPullRequests(true, latest);
                 pending.resolve(successfulFetch(replacement));
                 await Promise.all([b, newest]);
@@ -846,7 +891,7 @@ describe('background PR polling and notification decisions', () => {
                     []
                 );
                 expect(setBadgeText).toHaveBeenCalledExactlyOnceWith('3');
-                if (latest === 'A') {
+                if (latest === 'is:pr A') {
                     // The two original pending PRs and one new discovery are all eligible.
                     expect(createNotification).toHaveBeenCalledExactlyOnceWith(
                         undefined,
@@ -1146,7 +1191,7 @@ describe('background PR polling and notification decisions', () => {
 
     it('coalesces A to B to C, skipping queued B and retaining the original snapshot on C failure', async () => {
         storedData = appData({
-            preferences: { customQuery: 'A' },
+            preferences: { customQuery: 'is:pr A' },
             pullRequests: [pullRequest(7)],
             oldPullRequests: [pullRequest(7)],
             pendingNotificationPullRequestIds: [7],
@@ -1161,24 +1206,24 @@ describe('background PR polling and notification decisions', () => {
         await vi.waitFor(() =>
             expect(fetchPullRequests).toHaveBeenCalledOnce()
         );
-        const b = checkPullRequests(true, 'B');
+        const b = checkPullRequests(true, 'is:pr B');
         await vi.waitFor(() =>
-            expect(storedData.preferences?.customQuery).toBe('B')
+            expect(storedData.preferences?.customQuery).toBe('is:pr B')
         );
-        const c = checkPullRequests(true, 'C');
+        const c = checkPullRequests(true, 'is:pr C');
         await vi.waitFor(() =>
-            expect(storedData.preferences?.customQuery).toBe('C')
+            expect(storedData.preferences?.customQuery).toBe('is:pr C')
         );
         expect(fetch).toHaveBeenCalledOnce();
         pending.resolve(successfulFetch([pullRequest(3)]));
         await Promise.all([a, b, c]);
         expect(
             vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
-        ).toEqual(['A', 'C']);
+        ).toEqual(['is:pr A', 'is:pr C']);
         expect(storedData).toEqual({
             ...original,
-            preferences: { customQuery: 'C' },
-            snapshotQuery: 'A',
+            preferences: { customQuery: 'is:pr C' },
+            snapshotQuery: 'is:pr A',
         });
         expect(setBadgeText).not.toHaveBeenCalled();
         expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
@@ -1190,17 +1235,17 @@ describe('background PR polling and notification decisions', () => {
         vi.mocked(fetchPullRequests)
             .mockReturnValueOnce(pending.promise)
             .mockResolvedValueOnce(successfulFetch([pullRequest(2)]));
-        const a = checkPullRequests(true, 'A');
+        const a = checkPullRequests(true, 'is:pr A');
         await vi.waitFor(() =>
             expect(fetchPullRequests).toHaveBeenCalledOnce()
         );
-        const b = checkPullRequests(true, 'B');
-        const latest = checkPullRequests(true, 'A');
+        const b = checkPullRequests(true, 'is:pr B');
+        const latest = checkPullRequests(true, 'is:pr A');
         pending.resolve(successfulFetch([pullRequest(1)]));
         await Promise.all([a, b, latest]);
         expect(
             vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
-        ).toEqual(['A', 'A']);
+        ).toEqual(['is:pr A', 'is:pr A']);
         expect(storedData.pullRequests).toEqual([pullRequest(2)]);
         expect(setBadgeText).toHaveBeenCalledOnce();
     });
@@ -1212,7 +1257,7 @@ describe('background PR polling and notification decisions', () => {
             pullRequests: [pullRequest(7)],
             oldPullRequests: [pullRequest(7)],
             pendingNotificationPullRequestIds: [7],
-            preferences: { customQuery: 'A' },
+            preferences: { customQuery: 'is:pr A' },
         });
         vi.mocked(encryptAppData).mockImplementationOnce(
             async (data, _password, beforeStore) => {
@@ -1230,7 +1275,7 @@ describe('background PR polling and notification decisions', () => {
             });
         const a = checkPullRequests();
         await encrypting.promise;
-        const b = checkPullRequests(true, 'B');
+        const b = checkPullRequests(true, 'is:pr B');
         const sort = applyAppDataMutation(PASSWORD, {
             kind: 'set-sort',
             sort: 'urgent',
@@ -1238,10 +1283,10 @@ describe('background PR polling and notification decisions', () => {
         release.resolve();
         await Promise.all([a, b, sort]);
         expect(storedData.preferences).toEqual({
-            customQuery: 'B',
+            customQuery: 'is:pr B',
             sort: 'urgent',
         });
-        expect(storedData.snapshotQuery).toBe('A');
+        expect(storedData.snapshotQuery).toBe('is:pr A');
         expect(storedData.pullRequests).toEqual([pullRequest(7)]);
         expect(storedData.oldPullRequests).toEqual([pullRequest(7)]);
         expect(storedData.pendingNotificationPullRequestIds).toEqual([7]);
@@ -1255,16 +1300,16 @@ describe('background PR polling and notification decisions', () => {
     });
 
     it('throttles equivalent requests but immediately accepts a different query and reset', async () => {
-        await checkPullRequests(true, 'A');
-        await checkPullRequests(true, 'A');
+        await checkPullRequests(true, 'is:pr A');
+        await checkPullRequests(true, 'is:pr A');
         await checkPullRequests(true);
-        await checkPullRequests(true, 'B');
+        await checkPullRequests(true, 'is:pr B');
         await checkPullRequests(true, null);
         await checkPullRequests(true);
         await checkPullRequests();
         expect(
             vi.mocked(fetchPullRequests).mock.calls.map((call) => call[2])
-        ).toEqual(['A', 'B', undefined]);
+        ).toEqual(['is:pr A', 'is:pr B', undefined]);
         expect(storedData.preferences?.customQuery).toBeUndefined();
     });
 
@@ -1274,10 +1319,10 @@ describe('background PR polling and notification decisions', () => {
         storedData.pendingNotificationPullRequestIds = [2];
         const original = clone(storedData);
         vi.mocked(getActiveGitHubRateLimitCooldown).mockResolvedValue(COOLDOWN);
-        await checkPullRequests(true, 'B');
+        await checkPullRequests(true, 'is:pr B');
         expect(storedData).toEqual({
             ...original,
-            preferences: { ...original.preferences, customQuery: 'B' },
+            preferences: { ...original.preferences, customQuery: 'is:pr B' },
             snapshotQuery: null,
         });
         await checkPullRequests(true, null);
@@ -1290,13 +1335,13 @@ describe('background PR polling and notification decisions', () => {
     it('invalidates active and waiting queries together on session teardown', async () => {
         const pending = deferred<ReturnType<typeof successfulFetch>>();
         vi.mocked(fetchPullRequests).mockReturnValueOnce(pending.promise);
-        const a = checkPullRequests(true, 'A');
+        const a = checkPullRequests(true, 'is:pr A');
         await vi.waitFor(() =>
             expect(fetchPullRequests).toHaveBeenCalledOnce()
         );
-        const b = checkPullRequests(true, 'B');
+        const b = checkPullRequests(true, 'is:pr B');
         await vi.waitFor(() =>
-            expect(storedData.preferences?.customQuery).toBe('B')
+            expect(storedData.preferences?.customQuery).toBe('is:pr B')
         );
         const original = clone(storedData);
         invalidatePullRequestSession();

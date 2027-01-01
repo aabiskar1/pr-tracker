@@ -110,7 +110,7 @@ beforeEach(async () => {
     store.app = {
         pullRequests: [],
         lastUpdated: new Date().toISOString(),
-        preferences: { customQuery: 'A' },
+        preferences: { customQuery: 'is:pr A' },
     };
     ids = [1];
     intercept = () => undefined;
@@ -143,6 +143,46 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+it('rejects invalid selections without touching a quiet schedule, snapshot or pending alerts', async () => {
+    await quietUntil();
+    store.app.pendingNotificationPullRequestIds = [1];
+    const before = structuredClone(store);
+    vi.clearAllMocks();
+    expect(await checkPullRequests(true, 'abcd')).toMatchObject({
+        status: 'invalid-query',
+    });
+    expect(gets).not.toHaveBeenCalled();
+    expect(store).toEqual(before);
+    expect(state.polling?.quiet).toBe(3);
+});
+
+it('skips legacy issue searches across scheduled, popup and manual checks until corrected', async () => {
+    store.app.preferences!.customQuery = 'abcd';
+    const before = structuredClone(store);
+    expect(await checkPullRequests()).toMatchObject({
+        status: 'invalid-query',
+    });
+    await tick(5);
+    state.sessionPassword = null;
+    store.session.sessionPassword = 'fixture';
+    restorePolling(store.session[POLLING_KEY]);
+    await tick(10);
+    expect(state.sessionPassword).toBe('fixture');
+    delete store.session.sessionPassword;
+    expect(await checkPullRequests(true)).toMatchObject({
+        status: 'invalid-query',
+    });
+    expect(createNotification).not.toHaveBeenCalled();
+    expect(setBadgeText).not.toHaveBeenCalled();
+    expect(encryptAppData).not.toHaveBeenCalled();
+    expect(gets).not.toHaveBeenCalled();
+    expect(store).toEqual(before);
+    await checkPullRequests(true, 'is:pr abcd');
+    expect(gets).toHaveBeenCalledTimes(5);
+    expect(store.app.oldPullRequests?.map((pr) => pr.id)).toEqual([1]);
+    expect(createNotification).not.toHaveBeenCalled();
 });
 
 async function quietUntil(minutes = 45) {
@@ -279,9 +319,9 @@ it('lets a manual refresh through during a skip, applies its own throttle and re
     gets.mockClear();
     await Promise.all([tick(50), checkPullRequests(true)]);
     expect(state.polling?.quiet).toBe(0);
-    await checkPullRequests(true, ' A ');
+    await checkPullRequests(true, ' is:pr A ');
     expect(gets).toHaveBeenCalledTimes(5);
-    expect(store.app.preferences?.customQuery).toBe(' A ');
+    expect(store.app.preferences?.customQuery).toBe(' is:pr A ');
     expect(store.app.snapshotQuery).toBeUndefined();
     clock(54);
     await checkPullRequests(true);
@@ -338,11 +378,11 @@ it('never credits the displaced search and establishes a silent replacement base
     await ready.promise;
     ids = [2];
     intercept = () => undefined;
-    const replacement = checkPullRequests(true, 'B');
+    const replacement = checkPullRequests(true, 'is:pr B');
     gate.resolve(jsonResponse(USER));
     await Promise.all([old, replacement]);
     expect(state.polling?.quiet).toBe(0);
-    expect(store.app.preferences?.customQuery).toBe('B');
+    expect(store.app.preferences?.customQuery).toBe('is:pr B');
     expect(store.app.pullRequests.map((item) => item.id)).toEqual([2]);
     expect(createNotification).not.toHaveBeenCalled();
     await checkPullRequests(true, null);
@@ -356,8 +396,8 @@ it('resets after a failed selection and does not promote the old query on retry'
     intercept = (url) =>
         url.includes('/search/issues') ? jsonResponse({}, 503) : undefined;
     clock(47);
-    await checkPullRequests(true, 'B');
-    expect(store.app.snapshotQuery).toBe('A');
+    await checkPullRequests(true, 'is:pr B');
+    expect(store.app.snapshotQuery).toBe('is:pr A');
     expect(store.session[POLLING_KEY]).toBeUndefined();
     expect(state.polling).toBeUndefined();
     intercept = () => undefined;
@@ -366,7 +406,7 @@ it('resets after a failed selection and does not promote the old query on retry'
         when: at(52),
         periodInMinutes: 5,
     });
-    expect(store.app.snapshotQuery).toBe('A');
+    expect(store.app.snapshotQuery).toBe('is:pr A');
     await tick(52);
     expect(store.app.snapshotQuery).toBeUndefined();
     expect(state.polling?.quiet).toBe(0);
@@ -466,7 +506,7 @@ it.each(['/user', '/reviews'])(
         await tick(60);
         await checkPullRequests();
         await checkPullRequests(true);
-        await checkPullRequests(true, 'B');
+        await checkPullRequests(true, 'is:pr B');
         expect(gets).not.toHaveBeenCalled();
         expect(store.local[GITHUB_RATE_LIMIT_COOLDOWN_KEY]).toEqual(deadline);
         intercept = () => undefined;
@@ -652,7 +692,7 @@ it('shares a running manual check with a whitespace-only save inside the throttl
     clock(47);
     const first = checkPullRequests(true);
     await ready.promise;
-    const second = checkPullRequests(true, ' A ');
+    const second = checkPullRequests(true, ' is:pr A ');
     gate.resolve(jsonResponse(USER));
     await Promise.all([first, second]);
     expect(second).toBe(first);
