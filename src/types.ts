@@ -47,10 +47,16 @@ export type PullRequest = {
     hidden?: boolean;
 };
 
+export type SearchHold = { id: string; matches?: number };
+export type SearchAction = 'continue' | 'pause' | 'resume';
+
 export type AppPreferences = {
     grouping?: GroupingPreferences;
     notificationsEnabled?: boolean;
     customQuery?: string;
+    // Both belong to the selected encrypted query and expire when it changes.
+    largeSearchAccepted?: boolean;
+    searchHold?: SearchHold;
     filters?: FilterState;
     sort?: SortOption;
 };

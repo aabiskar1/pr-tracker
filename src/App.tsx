@@ -129,8 +129,13 @@ function AuthenticatedDashboard({
         lastSuccessfulRefreshAt,
         previousQueryResults,
         previewId,
+        progress,
+        cancelRefresh,
+        searchHold,
+        decideSearch,
         searchTerm,
         isLoading: isPRLoading,
+        isQueryBusy,
         isHydrating,
         isInitialLoading,
         filterState,
@@ -176,9 +181,14 @@ function AuthenticatedDashboard({
             isInitialLoading={isInitialLoading}
             isHydrating={isHydrating}
             isLoading={isPRLoading}
+            isQueryBusy={isQueryBusy}
             refreshPullRequests={refreshPullRequests}
             previousQueryResults={previousQueryResults}
             previewId={previewId}
+            progress={progress}
+            cancelRefresh={cancelRefresh}
+            searchHold={searchHold}
+            decideSearch={decideSearch}
             lastSuccessfulRefreshAt={lastSuccessfulRefreshAt}
             handleSignOut={handleSignOut}
             filterState={filterState}

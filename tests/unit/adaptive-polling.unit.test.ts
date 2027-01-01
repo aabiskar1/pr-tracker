@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import browser from 'webextension-polyfill';
+import { previewPortName } from '../../src/background/refreshPreview';
 import { setupAlarms } from '../../src/background/alarms';
 import { constants, state } from '../../src/background/state';
 import {
     activatePullRequestSession,
     checkPullRequests,
     invalidatePullRequestSession,
+    resolveSearchHold,
 } from '../../src/background/prManager';
 import {
     POLLING_KEY,
@@ -204,6 +206,7 @@ it.each([
 ])(
     'retains the %i-PR request budget of %i across a quiet hour',
     async (count, budget) => {
+        if (count > 100) store.app.preferences!.largeSearchAccepted = true;
         ids = Array.from({ length: count }, (_, i) => i + 1);
         await tick(0);
         expect(gets).toHaveBeenCalledTimes(budget);
@@ -731,4 +734,33 @@ it('keeps five minutes when a combined failing status includes a pending context
     expect(gets).toHaveBeenCalledTimes(36);
     expect(store.app.pullRequests[0]?.ci_status).toBe('failing');
     expect(state.polling?.quiet).toBeNull();
+});
+
+it('protects a growing search on a due alarm and preserves the quiet count and pending alerts while paused', async () => {
+    await quietUntil();
+    const baseline = structuredClone(store.app.pullRequests);
+    store.app.pendingNotificationPullRequestIds = [1];
+    ids = Array.from({ length: 101 }, (_, i) => i + 1);
+    const schedule = structuredClone(state.polling);
+    vi.clearAllMocks();
+    await tick(55);
+    expect(store.app.preferences?.searchHold?.matches).toBe(101);
+    await tick(60);
+    await resolveSearchHold(
+        previewPortName(),
+        store.app.preferences!.searchHold!.id,
+        'pause'
+    );
+    restorePolling(store.session[POLLING_KEY]);
+    await tick(65);
+    await tick(70);
+    expect(gets).toHaveBeenCalledTimes(2);
+    expect(state.polling).toEqual(schedule);
+    expect(store.app.pullRequests).toEqual(baseline);
+    expect(store.app.oldPullRequests).toEqual(baseline);
+    expect(store.app.pendingNotificationPullRequestIds).toEqual([1]);
+    expect(encryptAppData).toHaveBeenCalledTimes(2);
+    expect(browser.storage.session.set).not.toHaveBeenCalled();
+    expect(setBadgeText).not.toHaveBeenCalled();
+    expect(createNotification).not.toHaveBeenCalled();
 });

@@ -1,5 +1,9 @@
 import browser from 'webextension-polyfill';
-import { PREVIEW_PORT, type PreviewMessage } from '../refreshPreview';
+import {
+    PREVIEW_PORT,
+    type RefreshProgress,
+    type PreviewMessage,
+} from '../refreshPreview';
 import type { PullRequest } from '../types';
 import { state } from './state';
 
@@ -60,6 +64,18 @@ export function resetPreviews() {
     }
 }
 
+export function isPreviewSession(name: unknown) {
+    return !!sessionPort && name === sessionPort && !state.sessionLocked;
+}
+
+export function isActivePreview(id: unknown) {
+    return !!current && current.id === id;
+}
+
+export function reportProgress(progress: RefreshProgress) {
+    current?.update(progress);
+}
+
 export function finishPreview(committed: boolean) {
     current?.cancelBatch();
     if (current) {
@@ -77,13 +93,15 @@ export function startPreview(query: string | null, isValid: () => boolean) {
     return current.add;
 }
 
-// Only empty dashboards need a preview. Keep references to the already mapped
-// cards for late subscribers, with one send cursor per live popup.
+// All dashboards receive progress. Only empty dashboards collect card deltas.
 class RefreshPreview {
     readonly id = ++nextId;
     private readonly cards: PullRequest[] = [];
     private readonly ids = new Set<number>();
     private timer?: ReturnType<typeof setTimeout>;
+
+    private progress: RefreshProgress = { stage: 'search', received: 0 };
+    private sequence = 0;
 
     constructor(
         private query: string | null,
@@ -93,23 +111,46 @@ class RefreshPreview {
     subscribe(port: Port) {
         if (!this.isValid()) return;
         subscribers.set(port, 0);
-        send(port, { type: 'start', id: this.id, query: this.query });
-        this.deliver(port);
+        send(port, {
+            type: 'start',
+            id: this.id,
+            query: this.query,
+            progress: this.progress,
+            sequence: this.sequence,
+        });
+        if (this.cards.length) this.deliver(port);
     }
 
     add = (pr: PullRequest) => {
         if (current !== this || !this.isValid() || this.ids.has(pr.id)) return;
         this.ids.add(pr.id);
         this.cards.push(pr);
-        if (!subscribers.size || this.timer !== undefined) return;
-        if (this.cards.length === 1) this.flush();
-        else {
-            // Keep early cards responsive. On long searches give the popup
-            // more time between sorts, grouped layouts and paints.
-            const delay = this.cards.length <= 40 ? 250 : 1000;
-            this.timer = setTimeout(() => this.flush(), delay);
-        }
+        if (this.cards.length === 1 && subscribers.size) this.flush();
+        else this.schedule();
     };
+
+    update(progress: RefreshProgress) {
+        if (!this.isValid()) return;
+        this.progress =
+            progress.stage === 'search' && this.progress.stage === 'search'
+                ? {
+                      stage: 'search',
+                      received: this.progress.received + progress.received,
+                  }
+                : progress;
+        this.sequence++;
+        if (progress.stage === 'finish') this.flush();
+        else this.schedule();
+    }
+
+    private schedule() {
+        if (!subscribers.size || this.timer !== undefined) return;
+        const count =
+            this.progress.stage === 'load'
+                ? this.progress.completed
+                : this.cards.length;
+        this.timer = setTimeout(() => this.flush(), count <= 40 ? 250 : 1000);
+    }
 
     cancelBatch() {
         clearTimeout(this.timer);
@@ -117,18 +158,27 @@ class RefreshPreview {
     }
 
     private flush() {
-        this.timer = undefined;
+        this.cancelBatch();
         if (!this.isValid() || current !== this) return;
         for (const port of subscribers.keys()) this.deliver(port);
     }
 
     private deliver(port: Port) {
         const offset = subscribers.get(port);
-        if (offset === undefined || offset === this.cards.length) return;
+        if (offset === undefined) return;
+        const update = {
+            id: this.id,
+            sequence: this.sequence,
+            progress: this.progress,
+        };
+        if (offset === this.cards.length) {
+            send(port, { type: 'progress', ...update });
+            return;
+        }
         subscribers.set(port, this.cards.length);
         send(port, {
             type: 'cards',
-            id: this.id,
+            ...update,
             offset,
             cards: this.cards.slice(offset),
         });

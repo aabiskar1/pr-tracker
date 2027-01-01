@@ -35,7 +35,11 @@ const fixture = vi.hoisted(() => ({
         pendingNotificationPullRequestIds: [501],
         lastUpdated: '2026-06-01T10:00:00.000Z',
         lastSuccessfulRefreshAt: '2026-06-01T10:00:00.000Z',
-        preferences: { customQuery: 'is:pr', sort: 'oldest' },
+        preferences: {
+            customQuery: 'is:pr',
+            largeSearchAccepted: true,
+            sort: 'oldest',
+        },
     },
 }));
 vi.mock('webextension-polyfill', () => ({

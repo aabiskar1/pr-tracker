@@ -281,6 +281,7 @@ a:hover {
     height: 31px;
 }
 
+.screen-prlist .search-decision,
 .screen-prlist button[data-slot='button'][aria-label='Refresh Pull Requests'],
 .screen-prlist
     button[data-slot='button'][aria-label='Save custom search query'],

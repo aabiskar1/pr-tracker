@@ -1,7 +1,18 @@
+import type { RefreshProgress } from '../refreshPreview';
 import type { PullRequest } from '../types';
 import type { GitHubRequests } from './githubRequests';
 
+export type SearchPage = {
+    totalCount: number;
+    incompleteResults: boolean;
+    rawCount: number;
+    urls: string[];
+};
+
 export type RefreshSessionContext = {
+    onProgress?: (progress: RefreshProgress) => void;
+    requireConfirmation?: boolean;
+    firstPage?: SearchPage;
     signal: AbortSignal;
     requests?: GitHubRequests;
     onPullRequest?: (pr: PullRequest) => void;

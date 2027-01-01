@@ -1,3 +1,5 @@
+import type { RefreshProgress } from '../refreshPreview';
+import type { SearchAction, SearchHold } from '../types';
 import React, { useMemo, useState } from 'react';
 import browser from 'webextension-polyfill';
 import { FaSync, FaSignOutAlt, FaSearch, FaCoffee } from 'react-icons/fa';
@@ -26,12 +28,17 @@ interface DashboardProps {
     notificationsEnabled: boolean;
     handleToggleNotifications: () => void;
     isLoading: boolean;
+    isQueryBusy: boolean;
     isInitialLoading?: boolean;
     isHydrating?: boolean;
     refreshPullRequests: () => void;
     lastSuccessfulRefreshAt?: string;
     previousQueryResults?: boolean;
     previewId?: number;
+    progress?: RefreshProgress;
+    cancelRefresh: () => void;
+    searchHold?: SearchHold;
+    decideSearch: (action: SearchAction) => void;
     handleSignOut: () => void;
     filterState: FilterState;
     handleFilterChange: (filters: FilterState) => void;
@@ -65,12 +72,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
     notificationsEnabled,
     handleToggleNotifications,
     isLoading,
+    isQueryBusy,
     isInitialLoading = false,
     isHydrating = isInitialLoading,
     refreshPullRequests,
     lastSuccessfulRefreshAt,
     previousQueryResults,
     previewId,
+    progress,
+    cancelRefresh,
+    searchHold,
+    decideSearch,
     handleSignOut,
     filterState,
     handleFilterChange,
@@ -277,7 +289,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         size="sm"
                         aria-label="Refresh Pull Requests"
                         aria-busy={isLoading || undefined}
-                        disabled={isLoading}
+                        disabled={isLoading || !!searchHold}
                     >
                         <FaSync
                             aria-hidden="true"
@@ -318,7 +330,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     handleResetCustomQuery={handleResetCustomQuery}
                     isCustomQueryActive={isCustomQueryActive}
                     customQuery={customQuery}
-                    isRefreshBusy={isLoading}
+                    isRefreshBusy={isQueryBusy}
+                    searchHold={searchHold}
+                    decideSearch={decideSearch}
                 />
             </div>
 
@@ -352,7 +366,47 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     searchActive={searchTerm.length > 0}
                     onExpandAll={() => setAllCollapsed(false)}
                     onCollapseAll={() => setAllCollapsed(true)}
-                />
+                >
+                    {progress && (
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span data-refresh-stage={progress.stage}>
+                                <span role="status">
+                                    {progress.stage === 'search'
+                                        ? 'Searching GitHub…'
+                                        : progress.stage === 'load'
+                                          ? 'Loading pull requests…'
+                                          : 'Finishing refresh…'}
+                                </span>
+                                {progress.stage === 'search' &&
+                                    progress.received > 0 && (
+                                        <span aria-live="off">
+                                            {' '}
+                                            {progress.received}{' '}
+                                            {progress.received === 1
+                                                ? 'result'
+                                                : 'results'}{' '}
+                                            checked
+                                        </span>
+                                    )}
+                                {progress.stage === 'load' && (
+                                    <span aria-live="off">
+                                        {' '}
+                                        {progress.completed} of {progress.total}
+                                    </span>
+                                )}
+                            </span>
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                className="h-6"
+                                aria-label="Cancel refresh"
+                                onClick={cancelRefresh}
+                            >
+                                Cancel
+                            </Button>
+                        </div>
+                    )}
+                </GroupingControls>
             </div>
             <div ref={results} className="relative">
                 {isRefreshing && hasResults && (

@@ -7,6 +7,7 @@ type GroupingControlsProps = {
     onModeChange: (mode: GroupingPreferences['mode']) => void;
     prCount: number;
     loading?: boolean;
+    children?: React.ReactNode;
     repositoryCount: number;
     searchActive: boolean;
     onExpandAll: () => void;
@@ -18,6 +19,7 @@ export function GroupingControls({
     onModeChange,
     prCount,
     loading,
+    children,
     repositoryCount,
     searchActive,
     onExpandAll,
@@ -42,6 +44,7 @@ export function GroupingControls({
                         </>
                     )}
                 </span>
+                {children}
                 <div className="flex shrink-0 items-center gap-2">
                     <label htmlFor={id}>View</label>
                     <select
@@ -63,7 +66,11 @@ export function GroupingControls({
             </div>
             {mode === 'repository' && (
                 <>
-                    <div className="flex items-center gap-2">
+                    <div
+                        role="group"
+                        aria-label="Repository actions"
+                        className="flex items-center gap-2"
+                    >
                         <Button
                             variant="secondary"
                             size="sm"

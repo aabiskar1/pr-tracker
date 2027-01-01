@@ -365,8 +365,9 @@ describe('manual refresh journey', () => {
             await pause.reached;
             await waitForText(page, 'li', POPULATED_PRS[0].title);
             await setQueryInput(page, nextQuery);
-            for (const control of [refreshButton, saveQuery, resetQuery])
+            for (const control of [refreshButton, saveQuery])
                 expect(await page.$(`${control}:disabled`)).not.toBeNull();
+            expect(await page.$(`${resetQuery}:enabled`)).not.toBeNull();
 
             // Search, filters and sort still operate on the cached cards.
             await page.type(searchInput, 'authentication flow');
@@ -406,7 +407,7 @@ describe('manual refresh journey', () => {
             );
             await setQueryInput(page, 'is:open is:pr org:another');
             expect(await page.$(`${saveQuery}:disabled`)).not.toBeNull();
-            expect(await page.$(`${resetQuery}:disabled`)).not.toBeNull();
+            expect(await page.$(`${resetQuery}:enabled`)).not.toBeNull();
             expect((await readAppData(page)).preferences?.customQuery).toBe(
                 nextQuery
             );
@@ -510,8 +511,21 @@ describe('manual refresh journey', () => {
         const active = page.evaluate(() =>
             chrome.runtime.sendMessage({ type: 'CHECK_PRS', manual: true })
         );
+        // The retired fetch now aborts without waiting for the fixture. Hold
+        // the replacement lookup independently to inspect the saved selection.
+        const release = Promise.withResolvers<void>();
+        const replacement = Promise.withResolvers<void>();
         try {
             await pause.reached;
+            github.setScenario({
+                pullRequests: REFRESHED_PRS,
+                beforeResponse(url) {
+                    if (url.endsWith('/user')) {
+                        replacement.resolve();
+                        return release.promise;
+                    }
+                },
+            });
             await setQueryInput(page, nextQuery);
             await page.click(saveQuery);
             await waitForText(
@@ -526,10 +540,14 @@ describe('manual refresh journey', () => {
             expect(selected.lastSuccessfulRefreshAt).toBe(
                 before.lastSuccessfulRefreshAt
             );
-            expect(github.requests).toEqual(['https://api.github.com/user']);
-            github.setScenario({ pullRequests: REFRESHED_PRS });
+            await replacement.promise;
+            expect(github.requests).toEqual([
+                'https://api.github.com/user',
+                'https://api.github.com/user',
+            ]);
         } finally {
             pause.release();
+            release.resolve();
             await active;
         }
         await waitForText(page, 'li', REFRESHED_PRS[0].title);

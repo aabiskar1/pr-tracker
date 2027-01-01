@@ -1,3 +1,5 @@
+import { SEARCH_RESULT_LIMIT } from '../refreshPreview';
+import type { SearchAction, SearchHold } from '../types';
 import { CircleAlert } from 'lucide-react';
 import {
     FaSort,
@@ -28,6 +30,8 @@ type FilterBarProps = {
     isCustomQueryActive: boolean;
     customQuery: string;
     isRefreshBusy: boolean;
+    searchHold?: SearchHold;
+    decideSearch: (action: SearchAction) => void;
 };
 
 export type SortOption = 'newest' | 'oldest' | 'urgent' | 'most-stale';
@@ -50,6 +54,8 @@ export function FilterBar({
     isCustomQueryActive,
     customQuery,
     isRefreshBusy,
+    searchHold,
+    decideSearch,
 }: FilterBarProps) {
     const canSaveQuery =
         !isRefreshBusy &&
@@ -396,7 +402,6 @@ export function FilterBar({
                                 size="sm"
                                 className="min-w-[48px]"
                                 onClick={handleResetCustomQuery}
-                                disabled={isRefreshBusy}
                                 aria-label="Reset to default search"
                             >
                                 Reset
@@ -426,6 +431,52 @@ export function FilterBar({
                         </p>
                     )}
                 </form>
+                {searchHold && !isRefreshBusy && (
+                    <div className="col-start-3 mt-1 mb-1 flex items-center gap-2 text-xs text-left [contain:inline-size]">
+                        {searchHold.matches === undefined ? (
+                            <>
+                                <span role="status">Search paused.</span>
+                                <Button
+                                    size="sm"
+                                    className="search-decision h-6"
+                                    disabled={customQueryInput !== customQuery}
+                                    aria-label="Resume search"
+                                    onClick={() => decideSearch('resume')}
+                                >
+                                    Resume
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <span role="status">
+                                    {searchHold.matches > SEARCH_RESULT_LIMIT
+                                        ? 'GitHub found over 1,000 results. Only the first 1,000 are available.'
+                                        : `GitHub found ${searchHold.matches} results.`}{' '}
+                                    Loading them may take time and use much of
+                                    your GitHub API quota.
+                                </span>
+                                <Button
+                                    size="sm"
+                                    className="search-decision h-6"
+                                    aria-label="Continue large search"
+                                    disabled={customQueryInput !== customQuery}
+                                    onClick={() => decideSearch('continue')}
+                                >
+                                    Continue
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-6"
+                                    aria-label="Cancel large search"
+                                    onClick={() => decideSearch('pause')}
+                                >
+                                    Cancel
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );

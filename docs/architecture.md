@@ -126,10 +126,11 @@ editable across sessions. It cannot advance the snapshot, notification
 baseline or quiet count. GitHub checks the remaining syntax. A custom search
 HTTP 422 gives popup guidance without sending a desktop notification.
 
-### Completed cards during a refresh
+### Progress and completed cards during a refresh
 
 Once the popup has decrypted preferences and hidden IDs, an authenticated
-dashboard with an empty saved list can subscribe to a named runtime port.
+dashboard subscribes to a named runtime port for progress. Only empty saved
+lists receive temporary cards.
 The background checks the extension ID, top-level popup URL and unlocked
 session. Unlock and restore responses include a random in-memory port name.
 It expires with the session so an old popup finishing hydration after Full
@@ -145,7 +146,15 @@ The first eligible card goes straight to the popup. Later messages carry
 only new IDs and their cards, batched for 250 ms, or one second beyond 40
 cards to limit layout work. No timer runs without a listener.
 
-Each stream identifies the refresh and query. The popup checks the revision
+Each stream identifies the refresh and query. The start message restores the
+latest stage for late subscribers. Progress shares the card batching timer
+and carries a sequence number. Discovery counts raw search rows. Loading
+counts distinct successful PR IDs against the deduplicated URL worklist,
+including optional review and CI fallbacks. Failed details do not advance it.
+The visible count still follows the dashboard filters. Finishing starts before
+the encrypted commit.
+
+The popup checks the revision
 and batch offset, applies the usual visibility, sorting and grouping rules,
 and labels partial counts. Until a card matches, skeletons remain visible.
 Hiding a preview saves the user's ID preference through the usual mutation
@@ -277,9 +286,9 @@ throttle remain in memory.
 
 An explicit sign-out is a session lock, not account deletion. The background
 increments a session generation and aborts the generation's active refresh
-before clearing its in-memory password. Each refresh captures its starting generation. Overlapping queries share
-an `AbortController` so locking the session also aborts requests still settling
-for a superseded query. A refresh whose generation is no longer
+before clearing its in-memory password. Each refresh captures its starting generation. Each job has its own
+`AbortController`. Replacement, cancellation and session teardown abort the
+retiring job. A replacement always starts with a fresh signal. A refresh whose generation is no longer
 current cannot dispatch another GitHub request, report an API error, update the
 badge, write current or comparison PR state, persist its cooldown result,
 notify the popup, or create a notification. Its detached in-flight bookkeeping
@@ -307,6 +316,35 @@ labels retained results and suppresses the Checked time. Pending notification
 replay waits. Returning to the original selection or committing a complete
 snapshot removes the marker. Older data without it is assumed to match the saved
 preference. A failed preference write leaves the saved selection unchanged.
+
+### Cancellation and expensive searches
+
+Cancel carries the unlocked session's random port name and the stream ID.
+A stale or repeated request cannot cancel a replacement. The manager revokes
+ownership, ends the preview and releases waiting popup calls immediately.
+New network work waits for dispatched requests, including late cooldowns.
+The final guard after encryption marks the start of the browser storage write.
+From that point Cancel is too late. Until then cancellation prevents publication
+of cards, comparison state, pending IDs and the success time. Reset can replace
+a running search through the same selection queue.
+
+For an unapproved custom search, a valid first page reporting more than 100
+matches ends the job before pagination or enrichment. The encrypted account
+preferences carry a single `searchHold` with a random decision ID and the
+reported count. Cancel replaces it with a pause (a fresh ID without a count).
+Cancelling an active custom refresh also saves a pause. The default dashboard
+has no hold. Automatic checks respect both states without GitHub requests,
+notifications or quiet-count advances. No message waits for user input.
+
+Continue consumes the ID in the app-data queue and sets
+`largeSearchAccepted`. Resume clears a pause and discovers again. Editing
+the query beyond surrounding whitespace or choosing Reset clears both fields.
+A small search that grows still needs approval. A single first page and user
+identity can be reused for 60 seconds in the same unlocked session. After
+expiry or worker loss, Continue repeats the user lookup and first page.
+Reopening restores a pending decision or pause from encrypted preferences.
+A worker restart drops active progress and previews. An interrupted job has
+no partial snapshot to resume.
 
 ## GitHub API and data access
 
