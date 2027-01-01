@@ -10,7 +10,17 @@ import { createNotification, setBadgeText } from './notifications';
 import { state, constants } from './state';
 import { finishPreview, resetPreviews, startPreview } from './refreshPreview';
 import { GitHubRequests } from './githubRequests';
-import { saveCustomQuery, updateEncryptedAppData } from './appDataStore';
+import {
+    nextQuietChecks,
+    readSchedule,
+    type PollingSchedule,
+} from './pollingPolicy';
+import { needsDeliveryRetry, setPolling } from './pollingSchedule';
+import {
+    sameTrackingQuery,
+    saveCustomQuery,
+    updateEncryptedAppData,
+} from './appDataStore';
 import { createDetailCache, type DetailCache } from './detailCache';
 import {
     clearGitHubRateLimitCooldown,
@@ -32,6 +42,8 @@ type InFlightRefresh = {
     controller: AbortController;
     generation: number;
     manual: boolean;
+    scheduledTime?: number;
+    started?: boolean;
     query: string | null | undefined;
     requests: GitHubRequests;
     promise: Promise<void>;
@@ -55,6 +67,7 @@ export function activatePullRequestSession(): void {
     state.sessionGeneration += 1;
     state.sessionLocked = false;
     retireInFlightRefresh();
+    void setPolling();
     resetRefreshThrottles();
 }
 
@@ -62,6 +75,7 @@ export function invalidatePullRequestSession(): void {
     state.sessionGeneration += 1;
     state.sessionLocked = true;
     retireInFlightRefresh();
+    void setPolling();
 }
 
 export function resetPullRequestManagerStateForTests(): boolean {
@@ -73,6 +87,7 @@ export function resetPullRequestManagerStateForTests(): boolean {
 
 export function resetPullRequestManagerStateAfterAccountReset(): void {
     resetRefreshThrottles();
+    void setPolling();
     state.lastNewPRNotificationTime = 0;
 }
 
@@ -86,14 +101,20 @@ function resetRefreshThrottles(): void {
 const manualThrottle = globalThis as { _prTrackerLastManual?: number };
 
 function isThrottled(manual: boolean): boolean {
-    return manual
-        ? Date.now() - (manualThrottle._prTrackerLastManual ?? 0) < 4000
-        : Date.now() - state.lastRefreshTime < constants.REFRESH_INTERVAL;
+    const last = manual
+        ? manualThrottle._prTrackerLastManual
+        : state.lastRefreshTime;
+    if (!last) return false;
+    const elapsed = Date.now() - last;
+    return (
+        elapsed >= 0 && elapsed < (manual ? 4000 : constants.REFRESH_INTERVAL)
+    );
 }
 
 export function checkPullRequests(
     isManualRefresh = false,
-    customQueryFromMsg?: string | null
+    customQueryFromMsg?: string | null,
+    scheduledTime?: number
 ): Promise<void> {
     if (state.sessionLocked) {
         console.log('Session is locked, skipping PR check');
@@ -107,11 +128,25 @@ export function checkPullRequests(
     if (
         previous?.generation === generation &&
         (customQueryFromMsg === undefined ||
-            previous.query === customQueryFromMsg)
+            sameTrackingQuery(previous.query, customQueryFromMsg))
     ) {
-        previous.manual ||= isManualRefresh;
+        if (isManualRefresh && !previous.manual) {
+            previous.manual = true;
+            if (previous.started)
+                manualThrottle._prTrackerLastManual = Date.now();
+        }
         return previous.promise;
     }
+
+    // Do not install a fresh-popup no-op that could absorb a due alarm.
+    if (
+        !previous &&
+        !isManualRefresh &&
+        customQueryFromMsg === undefined &&
+        scheduledTime === undefined &&
+        isThrottled(false)
+    )
+        return Promise.resolve();
 
     const controller = previous?.controller ?? new AbortController();
     const requests = new GitHubRequests();
@@ -126,6 +161,7 @@ export function checkPullRequests(
         controller,
         generation,
         manual: isManualRefresh,
+        scheduledTime,
         query: customQueryFromMsg,
         requests,
         // Defer until the new owner is visible to the storage and request guards.
@@ -174,7 +210,9 @@ async function coordinateRefresh(
             query === undefined
                 ? undefined
                 : requireSessionPassword(session).then((password) =>
-                      saveCustomQuery(password, query, session.isValid)
+                      saveCustomQuery(password, query, session.isValid, () =>
+                          setPolling()
+                      )
                   ),
         ]);
         assertRefreshSessionValid(session);
@@ -184,7 +222,8 @@ async function coordinateRefresh(
 
         // A rapid A → B → A can retire B before its preference write.
         const replacedQuery =
-            previous?.query !== undefined && previous.query !== query;
+            previous?.query !== undefined &&
+            !sameTrackingQuery(previous.query, query);
         if (saved.value?.hasCards) delete session.onPullRequest;
         await runPullRequestCheck(
             job,
@@ -199,6 +238,14 @@ async function coordinateRefresh(
         await requests.settle();
         if (sessionIsCurrent() && requests.cooldown)
             await persistGitHubRateLimitCooldown(requests.cooldown);
+        if (session.isValid() && requests.cooldown) state.lastRefreshTime = 0;
+        if (
+            session.isValid() &&
+            (requests.outcome === 'failure' ||
+                requests.outcome === 'interrupted' ||
+                requests.cooldown)
+        )
+            await setPolling();
         console.debug('PR refresh', {
             outcome: requests.outcome,
             durationMs: Math.round(performance.now() - started),
@@ -264,6 +311,9 @@ async function runPullRequestCheck(
     if (queryChanged) resetRefreshThrottles();
     requests.outcome = 'suppressed';
     if (activeCooldown) {
+        state.lastRefreshTime = 0;
+        await setPolling();
+        assertRefreshSessionValid(refreshSession);
         if (job.manual) {
             const resetTime = formatGitHubCooldownTime(
                 activeCooldown.nextAllowedAt
@@ -276,9 +326,15 @@ async function runPullRequestCheck(
         return;
     }
 
-    if (isThrottled(job.manual)) return;
+    // Scheduled checks have already passed the alarm gate. Applying the
+    // popup throttle from completion here could skip a whole extra tick.
+    if (job.scheduledTime === undefined && isThrottled(job.manual)) return;
+    requests.outcome = 'failure';
+    const previousSchedule = readSchedule(state.polling, Date.now());
 
     try {
+        // A non-scheduled attempt can replace an extended deadline early.
+        if (job.scheduledTime === undefined) await setPolling();
         let sessionPassword: string;
         try {
             sessionPassword = await requireSessionPassword(refreshSession);
@@ -317,7 +373,7 @@ async function runPullRequestCheck(
         // Commit the throttle only once equivalent callers can identify this job.
         if (job.manual) manualThrottle._prTrackerLastManual = Date.now();
         if (!job.manual || queryChanged) state.lastRefreshTime = Date.now();
-        requests.outcome = 'failure';
+        job.started = true;
         const token = await decryptToken(sessionPassword);
         assertRefreshSessionValid(refreshSession);
         if (!token) {
@@ -387,6 +443,8 @@ async function runPullRequestCheck(
         if (!requests.cooldown) await clearGitHubRateLimitCooldown();
         assertRefreshSessionValid(refreshSession);
 
+        let quiet: PollingSchedule['quiet'] = null;
+        let checkedAt = 0;
         await updateEncryptedAppData(
             sessionPassword,
             async (appData) => {
@@ -400,14 +458,36 @@ async function runPullRequestCheck(
                 const comparison = uniquePRs.map((pr) =>
                     hidden.has(pr.id) ? { ...pr, hidden: true } : pr
                 );
+                quiet = nextQuietChecks(
+                    previousSchedule,
+                    appData,
+                    uniquePRs,
+                    job.manual
+                        ? 'manual'
+                        : job.scheduledTime === undefined
+                          ? 'popup'
+                          : 'scheduled',
+                    requests.needsFollowUp
+                );
+                const hadPending =
+                    appData.pendingNotificationPullRequestIds?.length;
                 await advancePullRequestNotificationState(
                     appData,
                     comparison,
                     notifyOnFirstRun
                 );
+                assertRefreshSessionValid(refreshSession);
+                // A worker may stop between the encrypted commit and replay.
+                // Retire a stale "nothing pending" hint first.
+                if (
+                    !hadPending &&
+                    appData.pendingNotificationPullRequestIds?.length
+                )
+                    await setPolling();
                 delete appData.snapshotQuery;
                 appData.pullRequests = uniquePRs;
-                appData.lastUpdated = new Date().toISOString();
+                checkedAt = Date.now();
+                appData.lastUpdated = new Date(checkedAt).toISOString();
                 appData.lastSuccessfulRefreshAt = appData.lastUpdated;
             },
             { isValid: refreshSession.isValid }
@@ -415,6 +495,7 @@ async function runPullRequestCheck(
         assertRefreshSessionValid(refreshSession);
 
         requests.outcome = 'success';
+        state.lastRefreshTime = checkedAt;
         await setBadgeText(uniquePRs.length ? String(uniquePRs.length) : '');
         assertRefreshSessionValid(refreshSession);
         try {
@@ -443,11 +524,23 @@ async function runPullRequestCheck(
             );
         }
 
-        await replayPendingPullRequestNotifications(
+        const delivery = await replayPendingPullRequestNotifications(
             sessionPassword,
             refreshSession
         );
         assertRefreshSessionValid(refreshSession);
+        if (!requests.cooldown) {
+            const schedule = {
+                anchor: job.scheduledTime ?? checkedAt,
+                checkedAt,
+                quiet: job.manual && quiet !== null ? 0 : quiet,
+                retryDelivery: needsDeliveryRetry(delivery),
+            };
+            await setPolling(schedule);
+            // A manual caller can join even while the session write is pending.
+            if (refreshSession.isValid() && job.manual && schedule.quiet)
+                await setPolling({ ...schedule, quiet: 0 });
+        }
         if (detailCache)
             detailCache.metrics.refreshMs = performance.now() - refreshStarted;
     } catch (error) {

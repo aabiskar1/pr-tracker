@@ -69,7 +69,7 @@ including the final card badge, encrypted snapshot, and exact request URLs.
 API semantics are mocked deterministically; GitHub's search-index freshness is
 not under extension control. Browser tests run the existing filter layout
 checks in both Chrome and Firefox CSS paths; separate focused Firefox runtime
-tests cover grouping, Advanced CI, detail caching and progressive loading.
+tests cover grouping, Advanced CI, detail caching, progressive loading and alarms.
 
 Behavioural fixtures contain no `Math.random()`, uncontrolled fixture time,
 live GitHub data, or arbitrary test delays. Screenshot demo fixtures remain
@@ -115,6 +115,73 @@ fixture results against `eca6ab3` and the updated implementation.
 The number already in flight depends on timing. These figures describe an
 early limit, with no live GitHub requests or latency measurement. Successful
 refreshes still request every detail and independently check reviews and CI.
+
+## Adaptive background polling
+
+`polling-policy.unit.test.ts` covers comparison, thresholds, clock changes
+and alarm alignment. `adaptive-polling.unit.test.ts` runs the alarm handler,
+manager and REST scheduler with fake time, including races, failure, session
+reload and deferred notification delivery. Against `0df09dd` and this branch,
+the same fixture counted intercepted GETs across 12 alarms in a quiet hour.
+Each non-empty size went from 12 complete refreshes to 7, including 7 session
+writes. The five skips did no storage, badge or popup work. An empty search
+retained all 12 refreshes. Run the `across a quiet hour` cases to repeat.
+
+| PRs           |   0 |   1 |   5 |  10 |  20 |    40 |   100 |   250 |    500 |  1,000 |
+| ------------- | --: | --: | --: | --: | --: | ----: | ----: | ----: | -----: | -----: |
+| Fixed GETs    |  24 |  60 | 204 | 384 | 744 | 1,464 | 3,624 | 9,048 | 18,072 | 36,132 |
+| Adaptive GETs |  24 |  35 | 119 | 224 | 434 |   854 | 2,114 | 5,278 | 10,542 | 21,077 |
+
+Chrome and Firefox tests fire real alarms with a controlled background clock
+and intercepted GitHub responses. Worker restarts are simulated in unit tests.
+
+Run the optional scheduling comparison with
+`npx vitest run tests/polling-benchmark.test.ts`. It prints CSV for each
+applicable combination of scenario, dashboard size and policy. The measured
+custom-search budgets for 0, 1, 5 and 10 PRs are 2, 5, 17 and 32 GETs.
+Larger sizes use the successful budgets below. The simulation varies one PR
+at fixed cardinality and multiplies operations by these budgets. These are
+projections without live traffic, network time or browser delays.
+
+Each run starts just after a complete baseline at minute zero. Count events
+through the end minute inclusive. The 24-hour case uses an uninterrupted
+memory-only unlock. Other cases finish within a remembered session. Mean
+discovery wait assumes a hypothetical arrival uniformly distributed over the
+run, measured to the next successful check, including across the end boundary.
+The maximum is the longest gap. Both are in minutes and exclude delivery time.
+
+| Scenario                          | Fixed checks | 10 min cap | 15 min cap | GETs saved at 15 min | Mean / max wait at 15 min |
+| --------------------------------- | -----------: | ---------: | ---------: | -------------------: | ------------------------: |
+| Quiet, 1 h                        |           12 |          7 |          7 |                41.7% |                 5.00 / 15 |
+| Quiet, 8 h                        |           96 |         49 |         35 |                63.5% |                 7.19 / 15 |
+| Quiet, 24 h                       |          288 |        145 |         99 |                65.6% |                 7.40 / 15 |
+| Empty, 8 h                        |           96 |         96 |         96 |                   0% |                  2.50 / 5 |
+| Active or degraded, 2 h           |           24 |         24 |         24 |                   0% |                  2.50 / 5 |
+| New PR after minute 105, 3 h      |           36 |         21 |         18 |                  50% |                 5.83 / 15 |
+| CI completes after minute 20, 2 h |           24 |         16 |         14 |                41.7% |                 5.42 / 15 |
+| First PR after minute 60, 2 h     |           24 |         20 |         19 |                29.8% |                 3.75 / 15 |
+| Manual at 52, 2 h                 |           25 |         15 |         14 |                  44% |                 5.00 / 15 |
+| Popup at 47 and 52, 2 h           |           24 |         13 |         11 |                54.2% |                 6.25 / 15 |
+| Rate limit, 2 h (one PR)          |           20 |         14 |         13 |                36.5% |                 9.38 / 40 |
+| Repeated early limits, 2 h        |            8 |          8 |          8 |                   0% |                15.00 / 30 |
+| Mixed, 8 h                        |           96 |         75 |         73 |                24.0% |                 4.06 / 15 |
+
+Counts include user checks and failed user lookups. One scenario returns
+429 from minute 60 until 85. The other limits minutes 5, 35, 65 and 95 for
+25 minutes each. Both resume on expiry. Mixed activity runs through minutes
+0–90, 180–240 and 330–420. Waiting for review and restoring the worker on every
+tick both match the quiet eight-hour row. Schedule reads share the existing
+session lookup. Each remembered refresh normally writes one small record.
+Off-cycle checks and newly pending delivery can also clear the previous
+record. The CSV includes these operations, skips and minutes to resume normal
+checks after a change or cooldown expiry (longest delay for the mixed day).
+
+A new match just after minute 105 takes 5, 10 or 15 minutes to discover and
+restore normal polling. An empty dashboard finds its first match within five.
+Over eight quiet hours the ten-minute cap averages 4.95 minutes to discovery
+versus 2.50 fixed and 7.19 adaptive. Large searches might reach a GitHub
+cooldown before they qualify for any savings. Dashboard sizes are sensitivity
+tests and give no evidence about actual usage.
 
 ## Progressive loading
 
@@ -333,7 +400,7 @@ intent is covered by direct state and user-visible assertions above.
 
 - Required runtime E2E runs packaged Chrome MV3 locally and in GitHub Actions.
 - Firefox MV2 is build-verified and has separate focused runtime tests for
-  grouping, Advanced CI, encrypted detail caching and progressive loading.
+  grouping, Advanced CI, encrypted detail caching, progressive loading and alarms.
   They run separately from the required Chrome checks.
 - Popup close/reopen/reload and remembered-session restoration are covered.
 - Deliberately terminating/restarting the MV3 service worker is not covered;

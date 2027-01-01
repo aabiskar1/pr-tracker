@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import puppeteer, { type Browser, type Page, TimeoutError } from 'puppeteer';
 import path from 'node:path';
+import { fireAlarm, waitForSchedule } from '../e2e/polling';
 import {
     readAppData,
     responseFor,
@@ -24,7 +25,7 @@ vi.mock('../e2e/setup.js', () => ({
     getBrowser: () => browser,
     getExtensionId: () => uuid,
 }));
-const pr = POPULATED_PRS[0];
+const pr = POPULATED_PRS[0]!;
 let currentPRs = [pr];
 let beforeResponse: ((url: string) => Promise<void> | undefined) | undefined;
 const requests: string[] = [];
@@ -258,4 +259,42 @@ it('delivers completed cards through a Firefox popup port before publishing the 
         (await readAppData(page)).pullRequests.map((item) => item.id)
     ).toEqual(currentPRs.map((item) => item.id));
     expect(requests).toHaveLength(14);
+}, 30000);
+
+it('skips a quiet Firefox alarm and refreshes on the next due tick', async () => {
+    const at = (minutes: number) =>
+        Date.parse('2030-01-01T00:00:00Z') + minutes * 60_000;
+    const clock = (minutes: number) =>
+        controller.evaluate(async (time) => {
+            const api = (
+                globalThis as typeof globalThis & { browser: typeof chrome }
+            ).browser;
+            const background =
+                (await api.runtime.getBackgroundPage()) as Window &
+                    typeof globalThis;
+            background.Date.now = () => time;
+        }, at(minutes));
+    await clock(0);
+    currentPRs = [pr];
+    const data = appData(currentPRs);
+    data.preferences!.customQuery = 'is:pr org:acme';
+    await seedEncryptedState(page, { data });
+    await page.close();
+    requests.splice(0);
+    await open();
+    await waitForSchedule(page, at(0), 0);
+    for (let count = 1; count <= 3; count++) {
+        await clock(5 * count);
+        await fireAlarm(controller);
+        await waitForSchedule(page, at(5 * count), count);
+    }
+    expect(requests).toHaveLength(4 * 5);
+    const previous = await readAppData(page);
+    await clock(20);
+    await fireAlarm(controller);
+    expect(await readAppData(page)).toEqual(previous);
+    await clock(25);
+    await fireAlarm(controller);
+    await waitForSchedule(page, at(25), 4);
+    expect(requests).toHaveLength(5 * 5);
 }, 30000);
