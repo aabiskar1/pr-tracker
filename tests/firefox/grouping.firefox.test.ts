@@ -358,11 +358,21 @@ it('recovers an invalid saved search in the Firefox toolbar with Reset', async (
             await inToolbar(`
                 const field = popup.querySelector('.custom-query-input');
                 const feedback = popup.getElementById(field.getAttribute('aria-describedby'));
+                const input = field.getBoundingClientRect();
+                const message = feedback?.getBoundingClientRect();
                 sendAsyncMessage('grouping-result', [
-                    field.value, field.getAttribute('aria-invalid'), feedback?.textContent
+                    field.value, field.getAttribute('aria-invalid'), feedback?.textContent,
+                    message && message.left === input.left && message.top > input.bottom &&
+                        message.bottom <= field.closest('.filter-bar-container').getBoundingClientRect().bottom &&
+                        feedback.scrollWidth <= feedback.clientWidth
                 ]);
             `)
-        ).toEqual(['abcd', 'true', expect.stringContaining('Include is:pr')])
+        ).toEqual([
+            'abcd',
+            'true',
+            'Include is:pr or type:pr in your search. Edit and save it or choose Reset.',
+            true,
+        ])
     );
     expect((await readAppData(page)).preferences?.customQuery).toBe('abcd');
     await inToolbar(`

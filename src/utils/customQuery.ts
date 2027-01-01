@@ -36,6 +36,6 @@ export function validateCustomQuery(query: string): QueryError | undefined {
         return {
             status: 'invalid-query',
             reason: 'missing-pr',
-            message: 'Include is:pr or type:pr to search for pull requests.',
+            message: 'Include is:pr or type:pr in your search.',
         };
 }

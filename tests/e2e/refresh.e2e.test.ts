@@ -25,6 +25,7 @@ const resetQuery = '[aria-label="Reset to default search"]';
 const queryInput = '[aria-label="Custom GitHub search query"]';
 const searchInput = '[aria-label="Search Pull Requests"]';
 const refreshSweep = '.pr-refresh-sweep';
+const missingQualifier = 'Include is:pr or type:pr in your search.';
 const emptyMessage = 'No pull requests found';
 const savedQuery = 'is:open is:pr org:acme';
 const nextQuery = 'is:open is:pr org:octo';
@@ -42,6 +43,19 @@ async function setQueryInput(page: Page, value: string) {
         (input as HTMLInputElement).select()
     );
     await page.type(queryInput, value);
+}
+
+function queryRow(page: Page) {
+    return page.evaluate(() =>
+        [
+            ...document.querySelectorAll(
+                '.filter-bar-container button, .custom-query-input, [name="sort-pull-requests"]'
+            ),
+        ].map((element) => {
+            const { x, y, width, height } = element.getBoundingClientRect();
+            return { x, y, width, height };
+        })
+    );
 }
 
 describe('manual refresh journey', () => {
@@ -70,6 +84,56 @@ describe('manual refresh journey', () => {
         await github.close();
     });
 
+    it.each([false, true])(
+        'aligns issue feedback under the input without shifting controls (Reset visible: %s)',
+        async (active) => {
+            const page = await openSeededPopup(github, {
+                data: active ? dataWithQuery() : appData(),
+                theme: active ? 'dark' : 'light',
+            });
+            pages.push(page);
+            await setQueryInput(page, 'is:issue');
+            const before = await queryRow(page);
+            await page.keyboard.press('Enter');
+            await waitForText(
+                page,
+                '#custom-query-error',
+                'PR Tracker only supports pull requests. Use is:pr instead.'
+            );
+            const layout = await page.evaluate(() => {
+                const panel = document.querySelector('.filter-bar-container')!;
+                const input = panel
+                    .querySelector('.custom-query-input')!
+                    .getBoundingClientRect();
+                const alert = panel.querySelector(
+                    '#custom-query-error[role="alert"]'
+                )!;
+                const error = alert.getBoundingClientRect();
+                const icon = alert
+                    .querySelector('svg[aria-hidden="true"]')!
+                    .getBoundingClientRect();
+                return {
+                    offset: error.left - input.left,
+                    gap: error.top - input.bottom,
+                    iconSize: icon.width,
+                    fits:
+                        panel.scrollWidth <= panel.clientWidth &&
+                        error.bottom <= panel.getBoundingClientRect().bottom,
+                };
+            });
+            expect(layout.offset).toBeCloseTo(0);
+            expect(layout.gap).toBeGreaterThanOrEqual(3);
+            expect(layout.gap).toBeLessThanOrEqual(6);
+            expect(layout.iconSize).toBeGreaterThanOrEqual(12);
+            expect(layout.iconSize).toBeLessThanOrEqual(14);
+            expect(layout.fits).toBe(true);
+            expect(await queryRow(page)).toEqual(before);
+            await setQueryInput(page, 'type:pr');
+            expect(await page.$('#custom-query-error')).toBeNull();
+            expect(await queryRow(page)).toEqual(before);
+        }
+    );
+
     it.each(['click', 'Enter'])(
         'rejects invalid input via %s and runs the corrected query once',
         async (submit) => {
@@ -83,11 +147,7 @@ describe('manual refresh journey', () => {
             expect(await page.$('#custom-query-error')).toBeNull();
             if (submit === 'Enter') await page.keyboard.press('Enter');
             else await page.click(saveQuery);
-            await waitForText(
-                page,
-                '#custom-query-error',
-                'Include is:pr or type:pr'
-            );
+            await waitForText(page, '#custom-query-error', missingQualifier);
             expect(
                 await page.$(
                     queryInput +
@@ -141,7 +201,7 @@ describe('manual refresh journey', () => {
                 theme: action === 'reset' ? 'dark' : 'light',
             });
             pages.push(page);
-            await waitForText(page, '#custom-query-error', 'Include is:pr');
+            await waitForText(page, '#custom-query-error', missingQualifier);
             await page.click(refreshButton);
             await waitForDashboard(page);
             if (action === 'reset') {
@@ -151,7 +211,7 @@ describe('manual refresh journey', () => {
                 await page.click('[aria-label="Sign In"]');
             } else await page.reload();
             await waitForDashboard(page);
-            await waitForText(page, '#custom-query-error', 'Include is:pr');
+            await waitForText(page, '#custom-query-error', missingQualifier);
             expect(
                 await page.$eval(
                     queryInput,
