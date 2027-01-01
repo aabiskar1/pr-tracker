@@ -24,6 +24,8 @@ export class GitHubRequests {
     completed = 0;
     unstarted = 0;
     stopped = false;
+    // The displayed review/CI summary can mask a failed lookup or a running check.
+    needsFollowUp = false;
     limitError?: GitHubApiErrorInfo;
     private pending = new Set<Promise<Response>>();
 

@@ -168,7 +168,10 @@ async function getReviewStatus(
                 refreshSession
             );
             assertRefreshSessionValid(refreshSession);
-            if (!response?.ok) return 'pending';
+            if (!response?.ok) {
+                requests.needsFollowUp = true;
+                return 'pending';
+            }
 
             const data: unknown = await response.json();
             assertRefreshSessionValid(refreshSession);
@@ -216,6 +219,7 @@ async function getReviewStatus(
         return 'pending';
     } catch {
         assertRefreshSessionValid(refreshSession);
+        requests.needsFollowUp = true;
         console.error('Error fetching review status');
         return 'pending';
     }
@@ -293,6 +297,7 @@ async function getCIStatus(
             for (const run of data.check_runs) {
                 if (seenIds.has(run.id)) return 'unknown';
                 seenIds.add(run.id);
+                if (run.status !== 'completed') requests.needsFollowUp = true;
                 checkRuns.push(run);
             }
             if (checkRuns.length === totalCount) {
@@ -356,6 +361,13 @@ async function getCIStatus(
                         ? 'no-ci'
                         : 'unknown';
                 }
+                if (
+                    statusData.statuses.some(
+                        (context: { state: string }) =>
+                            context.state === 'pending'
+                    )
+                )
+                    requests.needsFollowUp = true;
                 if (
                     statusData.state === 'failure' ||
                     statusData.state === 'error'

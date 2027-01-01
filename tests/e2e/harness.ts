@@ -1,6 +1,6 @@
 import type { CDPSession, HTTPRequest, Page } from 'puppeteer';
 import type { AppData, PullRequest, ThemePreference } from '../../src/types';
-import { getBrowser, getExtensionId, openExtensionPopup } from './setup.js';
+import { getBrowser, getExtensionId } from './setup.js';
 import {
     appData,
     FIXED_UPDATED_AT,
@@ -362,9 +362,13 @@ export async function clearExtensionState(page: Page) {
 }
 
 export async function openCleanPopup() {
-    const page = await openExtensionPopup();
+    // Clear the previous remembered session from an inert extension page.
+    // Loading the popup first can race its startup refresh against the reset.
+    const page = await getBrowser().newPage();
+    const origin = `chrome-extension://${getExtensionId()}`;
+    await page.goto(`${origin}/manifest.json`);
     await clearExtensionState(page);
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}/popup.html`, { waitUntil: 'domcontentloaded' });
     await waitForText(page, 'h2', 'GitHub Authentication');
     return page;
 }

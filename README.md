@@ -37,8 +37,8 @@ This README describes the current source; store releases may lag behind it.
   count, and desktop notifications for newly discovered tracked PRs.
 - **See the detail:** matching PR and repository counts, plus full-text tooltips
   on PR titles, repository badges and repository headings.
-- **Keep data fresh:** manual Refresh, five-minute background checks while an
-  unlocked session is available, and a persisted **Checked …** indicator.
+- **Keep data fresh** with manual Refresh, adaptive background checks and a
+  **Checked …** indicator showing the last successful refresh.
 - **Make it yours:** Auto / Light / Dark themes and notification preferences
   in Settings. Auto follows your system theme.
 - **Unlock locally:** password-protected, encrypted token and app data, with
@@ -76,9 +76,17 @@ See [search and filtering](docs/assets/readme/search-light.png),
 3. PR Tracker sends authenticated HTTPS requests directly to GitHub. By
    default it searches for your open authored PRs, review requests, and previously
    reviewed PRs. Saving a custom query replaces those default searches.
-4. Use Refresh whenever needed. Background checks are scheduled every five
-   minutes while an unlocked session is available, subject to browser scheduling
-   and GitHub rate limits.
+4. Use Refresh whenever needed. Opening the popup can refresh results after
+   five minutes, even when background checks have slowed down.
+
+While unlocked, PR Tracker checks every five minutes. After three consecutive
+background checks with complete, unchanged results, the interval increases to
+ten minutes. New activity or a manual refresh resets the interval to five
+minutes. Checks also stay five minutes apart while CI is running, review or
+CI data is unavailable, or the dashboard is empty.
+
+During quiet periods it can take up to ten minutes to discover a new PR and
+notify you. Browser scheduling and GitHub rate limits can delay checks further.
 
 **Reviewed** is enabled by default, including after upgrading. It includes open
 PRs reviewed by **you**, whether you approved, requested changes, or submitted

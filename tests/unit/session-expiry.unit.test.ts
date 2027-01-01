@@ -56,6 +56,7 @@ describe('remembered-password alarm behavior', () => {
         expect(browser.storage.session.remove).toHaveBeenCalledWith([
             'sessionPassword',
             'rememberPasswordFlag',
+            'prTrackerPolling',
         ]);
         expect(browser.alarms.clear).toHaveBeenCalledWith(
             constants.PASSWORD_EXPIRY_ALARM

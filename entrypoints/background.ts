@@ -24,8 +24,13 @@ import {
     waitForAppDataMutations,
 } from '@/src/background/appDataStore';
 import { waitForDetailCacheWrites } from '@/src/background/detailCache';
+import {
+    POLLING_KEY,
+    replayForActiveSession,
+    restorePolling,
+    waitForPollingWrites,
+} from '@/src/background/pollingSchedule';
 import { SessionStorageSchema } from '@/src/services/storageSchemas';
-import { replayPendingPullRequestNotificationsForActiveSession } from '@/src/background/notificationReplay';
 import {
     clearDetailCacheStorage,
     clearSecureStorage,
@@ -39,6 +44,7 @@ export default defineBackground(() => {
             const result = await browser.storage.session.get([
                 'sessionPassword',
                 'rememberPasswordFlag',
+                POLLING_KEY,
             ]);
             const parsed = SessionStorageSchema.safeParse(result);
 
@@ -51,6 +57,7 @@ export default defineBackground(() => {
                 parsed.data.sessionPassword &&
                 parsed.data.rememberPasswordFlag
             ) {
+                if (!state.sessionPassword) restorePolling(result[POLLING_KEY]);
                 state.sessionPassword = parsed.data.sessionPassword;
                 state.rememberPassword = true;
 
@@ -62,6 +69,10 @@ export default defineBackground(() => {
                 ) {
                     return;
                 }
+                if (
+                    !alarms.some((alarm) => alarm.name === constants.ALARM_NAME)
+                )
+                    createPeriodicAlarm();
                 const hasExpiryAlarm = alarms.some(
                     (alarm) => alarm.name === constants.PASSWORD_EXPIRY_ALARM
                 );
@@ -74,18 +85,21 @@ export default defineBackground(() => {
                     });
                 }
 
-                await replayPendingPullRequestNotificationsForActiveSession();
+                if (!state.polling || state.polling.retryDelivery)
+                    await replayForActiveSession();
             }
         } catch (error) {
             console.error('Error initializing remembered password:', error);
         }
     };
 
+    const ready = initializeRememberedPassword();
+
     // Initialize the extension
     browser.runtime.onInstalled.addListener(async () => {
         console.log('PR Tracker extension installed');
-        // Set up periodic checks
-        createPeriodicAlarm();
+        await ready;
+        if (!state.rememberPassword) createPeriodicAlarm();
 
         // Initialize badge
         try {
@@ -96,16 +110,10 @@ export default defineBackground(() => {
                 color: '#0D47A1',
             });
         }
-
-        // Initialize remembered password state
-        await initializeRememberedPassword();
     });
 
-    // Call initialization on service worker startup
-    initializeRememberedPassword();
-
-    // Setup alarms
-    setupAlarms();
+    // Register synchronously so the alarm waking an MV3 worker is not lost.
+    setupAlarms(ready);
 
     const clearActiveSession = async () => {
         invalidatePullRequestSession();
@@ -115,9 +123,11 @@ export default defineBackground(() => {
             browser.storage.session.remove([
                 'sessionPassword',
                 'rememberPasswordFlag',
+                POLLING_KEY,
             ]),
             browser.alarms.clear(constants.PASSWORD_EXPIRY_ALARM),
             browser.alarms.clear(constants.ALARM_NAME),
+            waitForPollingWrites(),
             waitForAppDataMutations(),
             waitForDetailCacheWrites(),
         ]);
@@ -185,7 +195,7 @@ export default defineBackground(() => {
                             mutation.kind === 'set-notifications-enabled' &&
                             mutation.enabled
                         ) {
-                            await replayPendingPullRequestNotificationsForActiveSession();
+                            await replayForActiveSession();
                         }
                         sendResponse(true);
                     })
@@ -211,6 +221,7 @@ export default defineBackground(() => {
                     browser.storage.session.set({
                         sessionPassword: typedMessage.password,
                         rememberPasswordFlag: true,
+                        [POLLING_KEY]: null,
                     });
 
                     // Set up expiration alarm for 12 hours from now
@@ -224,6 +235,7 @@ export default defineBackground(() => {
                     browser.storage.session.remove([
                         'sessionPassword',
                         'rememberPasswordFlag',
+                        POLLING_KEY,
                     ]);
                     browser.alarms.clear(constants.PASSWORD_EXPIRY_ALARM);
                 }
@@ -252,7 +264,7 @@ export default defineBackground(() => {
                     typedMessage.includePreviewPort === true
                         ? { previewPort: previewPortName() }
                         : true;
-                replayPendingPullRequestNotificationsForActiveSession()
+                replayForActiveSession()
                     .then(() => sendResponse(accepted))
                     .catch((error) => {
                         console.error(
@@ -275,7 +287,11 @@ export default defineBackground(() => {
                 // Try to get from session storage
                 const generation = state.sessionGeneration;
                 browser.storage.session
-                    .get(['sessionPassword', 'rememberPasswordFlag'])
+                    .get([
+                        'sessionPassword',
+                        'rememberPasswordFlag',
+                        POLLING_KEY,
+                    ])
                     .then((result) => {
                         if (
                             state.sessionGeneration !== generation ||
@@ -292,6 +308,8 @@ export default defineBackground(() => {
                             parsed.data.sessionPassword &&
                             parsed.data.rememberPasswordFlag
                         ) {
+                            if (!state.sessionPassword)
+                                restorePolling(result[POLLING_KEY]);
                             state.sessionPassword = parsed.data.sessionPassword;
                             state.rememberPassword = true;
                             sendResponse({

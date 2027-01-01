@@ -242,8 +242,9 @@ search operates on the full matching dataset and is the supported search route.
 The background context is split across `entrypoints/background.ts` and
 `src/background/`:
 
-- `alarms.ts` registers handlers for five-minute PR checks and the 12-hour
-  remembered-password expiry, and creates the periodic alarm.
+- `alarms.ts` handles the five-minute alarm and independent 12-hour password
+  expiry. `pollingPolicy.ts` decides when to fetch and `pollingSchedule.ts`
+  manages the small session record.
 - `prManager.ts` coordinates refresh throttling, token decryption, current-user
   lookup, PR fetching, badge updates, encrypted persistence, popup update/error
   messages, hidden-PR restoration, and new-PR notification decisions.
@@ -261,8 +262,9 @@ The background context is split across `entrypoints/background.ts` and
 
 The background process may be stopped and recreated by the browser. Session
 password state is therefore restored from `browser.storage.session` when the
-background context starts. In-memory refresh and notification throttle values
-do not survive a background restart.
+background context starts. Remembered sessions also restore the last successful
+check for popup freshness. The four-second manual throttle and notification
+throttle remain in memory.
 
 An explicit sign-out is a session lock, not account deletion. The background
 increments a session generation and aborts the generation's active refresh
@@ -493,10 +495,52 @@ keys or browser calls further.
 
 ## Alarms, polling, and notifications
 
-Installation creates a periodic alarm, and setting a password creates it again.
-The five-minute alarm checks PRs only when a session password is available or
-can be restored. Automatic and manual refreshes have additional in-memory
-throttles in `prManager.ts`.
+A single repeating alarm wakes every five minutes. The listener waits for
+session restoration and checks eligibility before entering the refresh manager.
+A skip starts no preview, network work or snapshot update. Deadlines use the
+scheduled tick, with five seconds of tolerance for jitter. A delayed wake
+starts a fresh interval. If a popup or manual check puts the deadline between
+ticks, the last early tick realigns the same alarm. Missed checks never queue.
+
+| Consecutive unchanged scheduled checks | Background target |
+| -------------------------------------- | ----------------- |
+| 0–2                                    | 5 minutes         |
+| 3 (counter capped)                     | 10 minutes        |
+
+The guarded encrypted update compares the full, unfiltered lists by PR ID
+before replacing the previous snapshot. Membership, title, URL, repository,
+author, timestamps, state, draft, requested reviewers, discovery sources,
+review and CI status count. Ordering, hidden flags, preferences, ETags and
+preview cards do not. The first reliable result sets the baseline. Empty
+results, changes and manual refreshes reset the count. Pending or unknown CI
+and optional lookup failures keep five minutes and require a fresh baseline.
+A transient request flag catches failed reviews displayed as Pending and
+running checks masked by a failure. Waiting for a human, stable failures and
+confirmed No CI can be quiet.
+
+Popup startup keeps five-minute freshness. An unchanged popup refresh preserves
+the count. Manual refreshes, including those joining scheduled work, reset it.
+Changing the effective query clears scheduling before the preference write.
+Failure or a GitHub cooldown discards the extended interval. The cooldown
+takes precedence on every network path. The first eligible tick after expiry
+can fetch again. Large searches can hit a limit before any quiet streak forms.
+
+Only an owned successful commit can advance the schedule. A remembered
+session stores the tick, successful timestamp, count (null for unreliable
+results) and a delivery retry flag in `storage.session`. These travel with
+the existing password read. Restoring an older count of four to six caps it
+at three and preserves the timestamps and delivery flag. The record contains
+no PRs, account identifiers or queries. Other unlocks use memory only.
+Earlier deadlines and new pending deliveries invalidate the old record before
+publication so a worker restart can recover from the encrypted data.
+Missing, stale, future or invalid records and failed schedule writes fall
+back to normal polling. Sign-in, credential replacement, sign-out, expiry
+and reset discard the old schedule.
+
+Quiet periods can delay discovery and therefore notification by up to ten
+minutes, plus browser delays, refresh time and any GitHub cooldown. A skipped
+tick can still retry a previously throttled or failed delivery from encrypted
+state without a GitHub request. With no retry due the skip avoids decryption.
 
 The manager commits the complete PR list, successful refresh time, comparison
 snapshot (`oldPullRequests`) and pending notification IDs in one guarded

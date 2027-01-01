@@ -132,30 +132,47 @@ export function waitForAppDataMutations(): Promise<void> {
     return mutationQueue;
 }
 
+// An unresolved implicit search (undefined) is distinct from a reset (null).
+export function sameTrackingQuery(
+    a: string | null | undefined,
+    b: string | null | undefined
+) {
+    return (
+        a === b ||
+        (typeof a === 'string' &&
+            typeof b === 'string' &&
+            a.trim() === b.trim())
+    );
+}
+
 // Save the selection independently of network success. Retain the identity of
 // the last complete result across multiple failed changes and worker restarts.
 export async function saveCustomQuery(
     password: string,
     query: string | null,
-    isValid: () => boolean
+    isValid: () => boolean,
+    onQueryChange: () => Promise<void>
 ) {
     let changed = false;
+    let edited = false;
     const saved = await updateEncryptedAppData(
         password,
-        (data) => {
+        async (data) => {
             data.preferences ??= {};
             const previous = data.preferences.customQuery ?? null;
             if (previous === query) return;
-            changed = true;
+            edited = true;
+            changed = !sameTrackingQuery(previous, query);
+            if (changed) await onQueryChange();
             if (data.snapshotQuery === undefined) data.snapshotQuery = previous;
             // Preserve the user's text, but padding around the search doesn't
             // change which result owns the notification baseline.
-            if (data.snapshotQuery?.trim() === query?.trim())
+            if (sameTrackingQuery(data.snapshotQuery, query))
                 delete data.snapshotQuery;
             if (query === null) delete data.preferences.customQuery;
             else data.preferences.customQuery = query;
         },
-        { isValid, shouldWrite: () => changed }
+        { isValid, shouldWrite: () => edited }
     );
     return { changed, hasCards: saved.pullRequests.length > 0 };
 }

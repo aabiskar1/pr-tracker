@@ -1,7 +1,7 @@
 import browser from 'webextension-polyfill';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { constants } from '../../src/background/state';
-import { createPeriodicAlarm } from '@/src/background/alarms';
+import { createPeriodicAlarm, setupAlarms } from '@/src/background/alarms';
 import {
     activatePullRequestSession,
     checkPullRequests,
@@ -189,6 +189,70 @@ describe('background remembered-session wiring', () => {
         }
     );
 
+    it.each([
+        [3, false],
+        [3, true],
+        [6, false],
+        [6, true],
+    ] as const)(
+        'restores quiet count %i and deferred delivery %s in the same session read',
+        async (quiet, retryDelivery) => {
+            const checkedAt = Date.now() - 7 * 60_000;
+            const schedule = {
+                anchor: checkedAt,
+                checkedAt,
+                quiet,
+                retryDelivery,
+            };
+            vi.mocked(browser.storage.session.get).mockResolvedValue({
+                sessionPassword: 'remembered-password',
+                rememberPasswordFlag: true,
+                prTrackerPolling: schedule,
+            });
+            vi.mocked(browser.alarms.getAll).mockResolvedValue([
+                {
+                    name: constants.PASSWORD_EXPIRY_ALARM,
+                    scheduledTime: Date.now() + 60_000,
+                },
+                { name: constants.ALARM_NAME, scheduledTime: Date.now() },
+            ]);
+            await loadBackground();
+            await vi.mocked(setupAlarms).mock.calls[0]![0];
+            const { state } = await import('../../src/background/state');
+            expect(browser.storage.session.get).toHaveBeenCalledOnce();
+            expect(state.lastRefreshTime).toBe(checkedAt);
+            expect(state.polling).toEqual({
+                ...schedule,
+                quiet: 3,
+                retryDelivery: false,
+            });
+            expect(createPeriodicAlarm).not.toHaveBeenCalled();
+            expect(
+                replayPendingPullRequestNotificationsForActiveSession
+            ).toHaveBeenCalledTimes(retryDelivery ? 1 : 0);
+            expect(browser.storage.session.set).toHaveBeenCalledTimes(
+                retryDelivery ? 1 : 0
+            );
+        }
+    );
+
+    it('restores the password and a missing alarm independently of a malformed schedule', async () => {
+        vi.mocked(browser.storage.session.get).mockResolvedValue({
+            sessionPassword: 'remembered-password',
+            rememberPasswordFlag: true,
+            prTrackerPolling: { quiet: 99 },
+        });
+        await loadBackground();
+        await vi.mocked(setupAlarms).mock.calls[0]![0];
+        const { state } = await import('../../src/background/state');
+        expect(state.polling).toBeUndefined();
+        expect(state.rememberPassword).toBe(true);
+        expect(createPeriodicAlarm).toHaveBeenCalledOnce();
+        expect(
+            replayPendingPullRequestNotificationsForActiveSession
+        ).toHaveBeenCalledOnce();
+    });
+
     it('does not recreate the expiry alarm when one already exists', async () => {
         vi.mocked(browser.storage.session.get).mockResolvedValue({
             sessionPassword: 'remembered-password',
@@ -225,6 +289,12 @@ describe('background remembered-session wiring', () => {
         listener({ type: 'CLEAR_SESSION' }, {}, sendResponse);
         rememberedRead.resolve({
             sessionPassword: 'stale-remembered-password',
+            prTrackerPolling: {
+                anchor: Date.now(),
+                checkedAt: Date.now(),
+                quiet: 3,
+                retryDelivery: false,
+            },
             rememberPasswordFlag: true,
         });
 
@@ -232,6 +302,7 @@ describe('background remembered-session wiring', () => {
             expect(sendResponse).toHaveBeenCalledWith(true);
         });
         expect(state.sessionPassword).toBeNull();
+        expect(state.polling).toBeUndefined();
         expect(state.rememberPassword).toBe(false);
         expect(browser.alarms.create).not.toHaveBeenCalledWith(
             constants.PASSWORD_EXPIRY_ALARM,
@@ -284,6 +355,7 @@ describe('background remembered-session wiring', () => {
         expect(browser.storage.session.set).toHaveBeenCalledWith({
             sessionPassword: 'remembered-password',
             rememberPasswordFlag: true,
+            prTrackerPolling: null,
         });
         expect(browser.alarms.create).toHaveBeenCalledWith(
             constants.PASSWORD_EXPIRY_ALARM,
@@ -455,6 +527,7 @@ describe('background remembered-session wiring', () => {
         expect(browser.storage.session.remove).toHaveBeenCalledWith([
             'sessionPassword',
             'rememberPasswordFlag',
+            'prTrackerPolling',
         ]);
         expect(browser.alarms.clear).toHaveBeenCalledWith(
             constants.PASSWORD_EXPIRY_ALARM
@@ -498,6 +571,7 @@ describe('background remembered-session wiring', () => {
         expect(browser.storage.session.remove).toHaveBeenCalledWith([
             'sessionPassword',
             'rememberPasswordFlag',
+            'prTrackerPolling',
         ]);
         expect(browser.alarms.clear).toHaveBeenCalledWith(
             constants.PASSWORD_EXPIRY_ALARM
