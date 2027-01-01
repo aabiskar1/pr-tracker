@@ -343,3 +343,44 @@ it.each(['light', 'dark'] as const)(
     },
     30000
 );
+
+it('recovers an invalid saved search in the Firefox toolbar with Reset', async () => {
+    const data = appData(prs);
+    data.preferences!.customQuery = 'abcd';
+    data.preferences!.grouping = {
+        mode: 'repository',
+        collapsedRepositories: [],
+    };
+    await seedEncryptedState(page, { data });
+    await openToolbar();
+    await vi.waitFor(async () =>
+        expect(
+            await inToolbar(`
+                const field = popup.querySelector('.custom-query-input');
+                const feedback = popup.getElementById(field.getAttribute('aria-describedby'));
+                sendAsyncMessage('grouping-result', [
+                    field.value, field.getAttribute('aria-invalid'), feedback?.textContent
+                ]);
+            `)
+        ).toEqual(['abcd', 'true', expect.stringContaining('Include is:pr')])
+    );
+    expect((await readAppData(page)).preferences?.customQuery).toBe('abcd');
+    await inToolbar(`
+        popup.querySelector('[aria-label="Reset to default search"]').click();
+        sendAsyncMessage('grouping-result', true);
+    `);
+    await vi.waitFor(
+        async () => {
+            const stored = await readAppData(page);
+            expect(stored.preferences?.customQuery).toBeUndefined();
+            expect(stored.lastSuccessfulRefreshAt).toBeTruthy();
+            expect(stored.snapshotQuery).toBeUndefined();
+            expect(
+                await inToolbar(
+                    `sendAsyncMessage('grouping-result', popup.querySelector('.custom-query-input').value);`
+                )
+            ).toBe('');
+        },
+        { timeout: 5000 }
+    );
+}, 15000);

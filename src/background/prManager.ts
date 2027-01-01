@@ -4,6 +4,7 @@ import {
     decryptAppData,
     decryptHiddenPrIds,
 } from '../services/secureStorage';
+import { validateCustomQuery, type QueryError } from '../utils/customQuery';
 import type { AppData } from '../types';
 import { fetchPullRequests, handleApiError } from './api';
 import { createNotification, setBadgeText } from './notifications';
@@ -46,7 +47,7 @@ type InFlightRefresh = {
     started?: boolean;
     query: string | null | undefined;
     requests: GitHubRequests;
-    promise: Promise<void>;
+    promise: Promise<void | QueryError>;
 };
 
 let inFlightRefresh: InFlightRefresh | null = null;
@@ -115,7 +116,12 @@ export function checkPullRequests(
     isManualRefresh = false,
     customQueryFromMsg?: string | null,
     scheduledTime?: number
-): Promise<void> {
+): Promise<void | QueryError> {
+    // Reject before joining or retiring another refresh, starting a preview or saving.
+    if (typeof customQueryFromMsg === 'string') {
+        const error = validateCustomQuery(customQueryFromMsg);
+        if (error) return Promise.resolve(error);
+    }
     if (state.sessionLocked) {
         console.log('Session is locked, skipping PR check');
         return Promise.resolve();
@@ -199,7 +205,7 @@ async function coordinateRefresh(
     previous: InFlightRefresh | null,
     session: RefreshSessionContext,
     sessionIsCurrent: () => boolean
-): Promise<void> {
+): Promise<void | QueryError> {
     const started = performance.now();
     const { requests, query } = job;
     try {
@@ -225,7 +231,7 @@ async function coordinateRefresh(
             previous?.query !== undefined &&
             !sameTrackingQuery(previous.query, query);
         if (saved.value?.hasCards) delete session.onPullRequest;
-        await runPullRequestCheck(
+        return await runPullRequestCheck(
             job,
             saved.value?.changed || replacedQuery,
             session
@@ -286,7 +292,7 @@ async function runPullRequestCheck(
     job: InFlightRefresh,
     queryChanged: boolean,
     refreshSession: RefreshSessionContext
-): Promise<void> {
+): Promise<void | QueryError> {
     const refreshStarted = performance.now();
     const { requests } = job;
     let detailCache: DetailCache | undefined;
@@ -333,8 +339,6 @@ async function runPullRequestCheck(
     const previousSchedule = readSchedule(state.polling, Date.now());
 
     try {
-        // A non-scheduled attempt can replace an extended deadline early.
-        if (job.scheduledTime === undefined) await setPolling();
         let sessionPassword: string;
         try {
             sessionPassword = await requireSessionPassword(refreshSession);
@@ -363,13 +367,24 @@ async function runPullRequestCheck(
             assertRefreshSessionValid(refreshSession);
             if (appData === null)
                 throw new Error('Failed to load saved search.');
-            job.query = appData.preferences?.customQuery ?? null;
+            // Older empty preferences represent the default dashboard.
+            job.query = appData.preferences?.customQuery || null;
+            if (job.query !== null) {
+                const error = validateCustomQuery(job.query);
+                if (error) {
+                    requests.outcome = 'suppressed';
+                    return error;
+                }
+            }
             if (!appData.pullRequests?.length)
                 refreshSession.onPullRequest = startPreview(
                     job.query,
                     refreshSession.isValid
                 );
         }
+        // A non-scheduled attempt can replace an extended deadline early.
+        if (job.scheduledTime === undefined) await setPolling();
+        assertRefreshSessionValid(refreshSession);
         // Commit the throttle only once equivalent callers can identify this job.
         if (job.manual) manualThrottle._prTrackerLastManual = Date.now();
         if (!job.manual || queryChanged) state.lastRefreshTime = Date.now();
@@ -448,7 +463,7 @@ async function runPullRequestCheck(
         await updateEncryptedAppData(
             sessionPassword,
             async (appData) => {
-                if ((appData.preferences?.customQuery ?? null) !== job.query)
+                if ((appData.preferences?.customQuery || null) !== job.query)
                     throw new Error('The saved search changed during refresh.');
 
                 const hidden = new Set(

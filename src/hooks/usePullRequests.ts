@@ -1,3 +1,4 @@
+import { validateCustomQuery, type QueryError } from '../utils/customQuery';
 import { migrateCIFilters } from '../utils/ciFilters';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import browser from 'webextension-polyfill';
@@ -67,6 +68,7 @@ export function usePullRequests(
     const [hiddenIds, setHiddenIds] = useState<ReadonlySet<number> | null>(
         null
     );
+    const [queryError, setQueryError] = useState<QueryError>();
     const loadedQuery = useRef<string | undefined>(undefined);
     const queryInputEdited = useRef(false);
     const startupRefreshRef = useRef<Promise<void> | null>(null);
@@ -151,7 +153,12 @@ export function usePullRequests(
                         setCustomQuery(query);
                         // A save or reset can finish decrypting after the user
                         // has started typing their next query.
-                        if (!queryInputEdited.current) setQueryInput(query);
+                        if (!queryInputEdited.current) {
+                            setQueryInput(query);
+                            setQueryError(
+                                query ? validateCustomQuery(query) : undefined
+                            );
+                        }
                         setIsCustomQueryActive(Boolean(query));
                     }
                     setPreviousQueryResults(
@@ -208,12 +215,21 @@ export function usePullRequests(
         query?: string | null
     ): Promise<void> => {
         if (query !== undefined) queryInputEdited.current = false;
-        const completed = await browser.runtime.sendMessage({
-            type: 'CHECK_PRS',
-            password,
-            manual: true,
-            ...(typeof query === 'undefined' ? {} : { customQuery: query }),
-        });
+        const completed: boolean | QueryError =
+            await browser.runtime.sendMessage({
+                type: 'CHECK_PRS',
+                password,
+                manual: true,
+                ...(typeof query === 'undefined' ? {} : { customQuery: query }),
+            });
+        if (
+            completed &&
+            completed !== true &&
+            completed.status === 'invalid-query'
+        ) {
+            if (!queryInputEdited.current) setQueryError(completed);
+            return;
+        }
         if (completed !== true) {
             throw new Error('Background refresh did not complete');
         }
@@ -374,12 +390,16 @@ export function usePullRequests(
         refreshOperationRef.current = request;
         // React can replay the effect on mount. Both passes share the same request.
         startupRefreshRef.current ??= browser.runtime
-            .sendMessage({
+            .sendMessage<unknown, boolean | QueryError>({
                 type: 'CHECK_PRS',
                 password,
             })
             .then((completed) => {
-                if (completed !== true)
+                // Hydration associates a saved validation error with its original text.
+                if (
+                    completed !== true &&
+                    (!completed || completed.status !== 'invalid-query')
+                )
                     throw new Error('Background refresh did not complete');
             })
             .catch((error) => {
@@ -638,6 +658,11 @@ export function usePullRequests(
     };
 
     const handleSaveCustomQuery = async () => {
+        const error = validateCustomQuery(customQueryInput);
+        if (error) {
+            setQueryError(error);
+            return;
+        }
         await runLoadingOperation(
             () => requestPullRequestRefresh(customQueryInput),
             QUERY_COMMUNICATION_ERROR,
@@ -738,9 +763,12 @@ export function usePullRequests(
         sortOption,
         customQuery,
         customQueryInput,
+        queryError: queryError?.message,
         setCustomQueryInput(value: string) {
             queryInputEdited.current = true;
             setQueryInput(value);
+            if (queryError || (value && value === customQuery))
+                setQueryError(value ? validateCustomQuery(value) : undefined);
         },
         isCustomQueryActive,
         notificationsEnabled,

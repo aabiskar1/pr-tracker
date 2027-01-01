@@ -137,6 +137,7 @@ function AuthenticatedDashboard({
         sortOption,
         customQuery,
         customQueryInput,
+        queryError,
         setCustomQueryInput,
         isCustomQueryActive,
         notificationsEnabled,
@@ -186,6 +187,7 @@ function AuthenticatedDashboard({
             handleResetFilters={handleResetFilters}
             sortOption={sortOption}
             customQueryInput={customQueryInput}
+            queryError={queryError}
             setCustomQueryInput={setCustomQueryInput}
             handleSaveCustomQuery={handleSaveCustomQuery}
             handleResetCustomQuery={handleResetCustomQuery}

@@ -75,6 +75,17 @@ Behavioural fixtures contain no `Math.random()`, uncontrolled fixture time,
 live GitHub data, or arbitrary test delays. Screenshot demo fixtures remain
 separate and may vary because they are not regression assertions.
 
+## Custom searches
+
+`custom-query.unit.test.ts` covers qualifiers, exclusions, quotes and boundaries.
+The API tests check raw pagination across issues and duplicate PRs, malformed
+rows and search-specific 422 feedback. Manager and polling tests verify zero
+requests for invalid input, preserved ownership, pending alerts and quiet checks.
+Chrome's refresh journey exercises Save, Enter, accessible errors, password
+unlock, editing or resetting an encrypted legacy query, empty success and
+cached results after rejection. The Firefox grouping fixture also checks
+legacy recovery and Reset in the toolbar popup.
+
 ## Refresh coordination and request counts
 
 The manager tests pause network and encryption work during automatic checks,

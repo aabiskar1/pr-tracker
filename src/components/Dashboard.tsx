@@ -39,6 +39,7 @@ interface DashboardProps {
     handleResetFilters: () => void;
     sortOption: SortOption;
     customQueryInput: string;
+    queryError?: string;
     setCustomQueryInput: (input: string) => void;
     handleSaveCustomQuery: () => void;
     handleResetCustomQuery: () => void;
@@ -77,6 +78,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     handleResetFilters,
     sortOption,
     customQueryInput,
+    queryError,
     setCustomQueryInput,
     handleSaveCustomQuery,
     handleResetCustomQuery,
@@ -310,6 +312,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     onReset={handleResetFilters}
                     sortOption={sortOption}
                     customQueryInput={customQueryInput}
+                    queryError={queryError}
                     setCustomQueryInput={setCustomQueryInput}
                     handleSaveCustomQuery={handleSaveCustomQuery}
                     handleResetCustomQuery={handleResetCustomQuery}

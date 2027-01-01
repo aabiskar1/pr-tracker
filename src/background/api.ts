@@ -1,6 +1,5 @@
 import browser from 'webextension-polyfill';
 import type {
-    GitHubIssueSearchItem,
     GitHubReview,
     CIStatus,
     GitHubCheckRun,
@@ -50,7 +49,7 @@ type DetailedPullRequestResult =
     | { status: 'success'; pullRequest: PullRequest }
     | { status: 'failure'; response?: Response };
 type SearchFetchResult =
-    | { status: 'success'; items: GitHubIssueSearchItem[] }
+    | { status: 'success'; urls: string[] }
     | { status: 'failure'; context: string; response?: Response };
 
 // Constants
@@ -430,19 +429,6 @@ function getCIContext(
     return { repoUrl: repo.url, headSha: head.sha };
 }
 
-function deduplicateSearchItems(
-    items: GitHubIssueSearchItem[]
-): GitHubIssueSearchItem[] {
-    const seenUrls = new Set<string>();
-    return items.filter((item) => {
-        const url = item.pull_request?.url;
-        if (typeof url !== 'string' || url.length === 0) return true;
-        if (seenUrls.has(url)) return false;
-        seenUrls.add(url);
-        return true;
-    });
-}
-
 function mapPullRequestDetail(
     value: unknown,
     reviewStatus: ReviewStatus,
@@ -547,10 +533,32 @@ async function reportIncompleteRefresh(
     return errorInfo;
 }
 
+// GitHub uses /issues/ API URLs for both kinds. Only skip a record without
+// PR metadata if its browser URL also identifies the same ordinary issue.
+function isOrdinaryIssue(item: Record<string, unknown>): boolean {
+    if (
+        typeof item.url !== 'string' ||
+        typeof item.id !== 'number' ||
+        !Number.isSafeInteger(item.id) ||
+        item.id <= 0
+    )
+        return false;
+    const match =
+        /^https:\/\/api\.github\.com\/repos\/([\w-]+\/(?!\.{1,2}\/)[\w.-]+)\/issues\/([1-9]\d*)$/.exec(
+            item.url
+        );
+    return (
+        !!match &&
+        Number(match[2]) === item.number &&
+        item.html_url === `https://github.com/${match[1]}/issues/${match[2]}`
+    );
+}
+
 function parseSearchResponse(value: unknown): {
     totalCount: number;
     incompleteResults: boolean;
-    items: GitHubIssueSearchItem[];
+    rawCount: number;
+    urls: string[];
 } | null {
     if (!isRecord(value)) return null;
 
@@ -568,11 +576,21 @@ function parseSearchResponse(value: unknown): {
         return null;
     }
 
-    return {
-        totalCount,
-        incompleteResults,
-        items: items as GitHubIssueSearchItem[],
-    };
+    const urls: string[] = [];
+    for (const item of items) {
+        if (!isRecord(item)) return null;
+        if (!('pull_request' in item) && isOrdinaryIssue(item)) continue;
+        const url = nestedRecord(item, 'pull_request')?.url;
+        if (
+            typeof url !== 'string' ||
+            !/^https:\/\/api\.github\.com\/repos\/[\w-]+\/(?!\.{1,2}\/)[\w.-]+\/pulls\/[1-9]\d*$/.test(
+                url
+            )
+        )
+            return null;
+        urls.push(url);
+    }
+    return { totalCount, incompleteResults, rawCount: items.length, urls };
 }
 
 async function fetchSearchResults(
@@ -582,7 +600,8 @@ async function fetchSearchResults(
     requests: GitHubRequests,
     refreshSession?: RefreshSessionContext
 ): Promise<SearchFetchResult> {
-    const items: GitHubIssueSearchItem[] = [];
+    const urls: string[] = [];
+    let received = 0;
     let targetCount: number | null = null;
 
     for (let page = 1; page <= SEARCH_MAX_PAGES; page += 1) {
@@ -627,26 +646,23 @@ async function fetchSearchResults(
             return { status: 'failure', context: pageContext };
         }
 
-        if (targetCount === null) {
-            targetCount = Math.min(data.totalCount, SEARCH_RESULT_LIMIT);
-            if (data.items.length > targetCount) {
-                console.error(`${pageContext} returned an inconsistent count`);
-                return { status: 'failure', context: pageContext };
-            }
+        const count = Math.min(data.totalCount, SEARCH_RESULT_LIMIT);
+        targetCount ??= count;
+        received += data.rawCount;
+        if (count !== targetCount || received > targetCount) {
+            console.error(`${pageContext} returned an inconsistent count`);
+            return { status: 'failure', context: pageContext };
         }
+        urls.push(...data.urls);
+        if (received === targetCount) return { status: 'success', urls };
 
-        items.push(...data.items);
-        if (items.length >= targetCount) {
-            return { status: 'success', items: items.slice(0, targetCount) };
-        }
-
-        if (data.items.length < SEARCH_RESULTS_PER_PAGE) {
+        if (data.rawCount < SEARCH_RESULTS_PER_PAGE) {
             console.error(`${pageContext} ended before the reported count`);
             return { status: 'failure', context: pageContext };
         }
     }
 
-    return { status: 'success', items: items.slice(0, SEARCH_RESULT_LIMIT) };
+    return { status: 'failure', context };
 }
 
 async function reportSearchFailure(
@@ -693,7 +709,7 @@ export async function fetchPullRequests(
             ? { status: 'interrupted', rateLimit: requests.cooldown }
             : { status: 'failure' };
     };
-    let prItems: GitHubIssueSearchItem[] = [];
+    const urls: string[] = [];
     const discoverySources = new Map<
         string,
         NonNullable<PullRequest['discoverySources']>
@@ -708,8 +724,23 @@ export async function fetchPullRequests(
             requests,
             refreshSession
         );
+        assertRefreshSessionValid(refreshSession);
         if (customResult.status === 'failure') {
             if (requests.cooldown) return incomplete();
+            // A 422 can also mean the search is inaccessible or was rejected as spam.
+            // Keep feedback in the popup, without recurring background notifications.
+            if (customResult.response?.status === 422) {
+                try {
+                    await browser.runtime.sendMessage({
+                        type: 'SHOW_ERROR',
+                        message:
+                            "GitHub couldn't run this search. Check your query and repository access, then try again.",
+                    });
+                } catch {
+                    // The popup may be closed during a scheduled check.
+                }
+                return { status: 'failure' };
+            }
             await reportSearchFailure(
                 customResult,
                 createNotification,
@@ -717,7 +748,7 @@ export async function fetchPullRequests(
             );
             return { status: 'failure' };
         }
-        prItems = customResult.items;
+        urls.push(...customResult.urls);
     } else {
         const searchQuery = `is:open is:pr author:${user.login} archived:false`;
         const assignedQuery = `is:open is:pr review-requested:${user.login} archived:false`;
@@ -771,10 +802,8 @@ export async function fetchPullRequests(
             [reviewResult, 'review-requested'],
             [reviewedResult, 'reviewed'],
         ] as const) {
-            prItems.push(...result.items);
-            for (const item of result.items) {
-                const url = item.pull_request?.url;
-                if (!url) continue;
+            urls.push(...result.urls);
+            for (const url of result.urls) {
                 const sources = discoverySources.get(url) ?? [];
                 if (!sources.includes(source)) sources.push(source);
                 discoverySources.set(url, sources);
@@ -782,7 +811,7 @@ export async function fetchPullRequests(
         }
     }
 
-    prItems = deduplicateSearchItems(prItems);
+    const prUrls = [...new Set(urls)];
 
     // Search indexing can lag a merge/close. Use canonical state for both
     // completed cards and the final list.
@@ -791,24 +820,12 @@ export async function fetchPullRequests(
     // Canonical PR details are required and validated before optional review
     // and CI requests begin. Missing reviews become pending and missing CI becomes unknown.
     const getPRDetails = async (
-        item: GitHubIssueSearchItem,
+        prUrl: string,
         token: string
     ): Promise<DetailedPullRequestResult> => {
         let completed: PullRequest;
         try {
             assertRefreshSessionValid(refreshSession);
-            if (
-                !item.pull_request ||
-                typeof item.pull_request !== 'object' ||
-                !('url' in item.pull_request) ||
-                typeof item.pull_request.url !== 'string'
-            ) {
-                console.error('Item missing pull_request URL');
-                return { status: 'failure' };
-            }
-
-            const prUrl = item.pull_request.url;
-
             let cachedDetail = detailCache?.lookup(prUrl) ?? null;
             if (
                 cachedDetail &&
@@ -911,9 +928,9 @@ export async function fetchPullRequests(
 
     console.log('Fetching detailed PR information...');
     const detailResults = await mapWithConcurrency(
-        prItems,
+        prUrls,
         PR_DETAIL_CONCURRENCY,
-        (item) => getPRDetails(item, token),
+        (url) => getPRDetails(url, token),
         {
             stopScheduling: () => requests.stopped,
         }
@@ -923,10 +940,10 @@ export async function fetchPullRequests(
         (result) => result.status === 'success'
     );
     requests.completed = successfulDetails.length;
-    requests.unstarted = prItems.length - detailResults.length;
+    requests.unstarted = prUrls.length - detailResults.length;
     // Check coverage before canonical closed-state filtering and ID deduplication.
     // A stopped pool can return only successes and still be missing queued PRs.
-    if (successfulDetails.length !== prItems.length) {
+    if (successfulDetails.length !== prUrls.length) {
         return incomplete(
             detailResults.find((result) => result.status === 'failure')
                 ?.response

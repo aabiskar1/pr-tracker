@@ -20,6 +20,7 @@ type FilterBarProps = {
     onReset: () => void;
     sortOption: SortOption;
     customQueryInput: string;
+    queryError?: string;
     setCustomQueryInput: (v: string) => void;
     handleSaveCustomQuery: () => void;
     handleResetCustomQuery: () => void;
@@ -41,6 +42,7 @@ export function FilterBar({
     onReset,
     sortOption,
     customQueryInput,
+    queryError,
     setCustomQueryInput,
     handleSaveCustomQuery,
     handleResetCustomQuery,
@@ -48,6 +50,10 @@ export function FilterBar({
     customQuery,
     isRefreshBusy,
 }: FilterBarProps) {
+    const canSaveQuery =
+        !isRefreshBusy &&
+        !!customQueryInput.trim() &&
+        customQueryInput !== customQuery;
     const handleFilterChange = (
         key: keyof FilterState,
         value: boolean | string | ReviewStatus[] | CIStatus[]
@@ -348,13 +354,25 @@ export function FilterBar({
                     </div>
                 </div>
                 {/* Custom Query Input */}
-                <div className="flex flex-row items-center gap-2 flex-1 min-w-[220px] min-w-0">
+                <form
+                    className="flex flex-row items-center gap-2 flex-1 min-w-[220px] min-w-0"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!canSaveQuery) return;
+                        event.currentTarget.querySelector('input')?.focus();
+                        handleSaveCustomQuery();
+                    }}
+                >
                     <Input
                         type="text"
                         className="custom-query-input min-w-[200px] text-xs"
                         placeholder="Custom GitHub PR search (e.g. is:open is:pr user:myorg)"
                         value={customQueryInput}
                         onChange={(e) => setCustomQueryInput(e.target.value)}
+                        aria-invalid={queryError ? true : undefined}
+                        aria-describedby={
+                            queryError ? 'custom-query-error' : undefined
+                        }
                         aria-label="Custom GitHub search query"
                         name="custom-github-search-query"
                         autoComplete="off"
@@ -362,12 +380,8 @@ export function FilterBar({
                     <Button
                         size="sm"
                         className="min-w-[48px]"
-                        onClick={handleSaveCustomQuery}
-                        disabled={
-                            isRefreshBusy ||
-                            !customQueryInput.trim() ||
-                            customQueryInput === customQuery
-                        }
+                        type="submit"
+                        disabled={!canSaveQuery}
                         aria-label="Save custom search query"
                     >
                         Save
@@ -384,8 +398,19 @@ export function FilterBar({
                             Reset
                         </Button>
                     )}
-                </div>
+                </form>
             </div>
+            {queryError && (
+                <p
+                    id="custom-query-error"
+                    role="alert"
+                    className="w-full text-xs text-[color:var(--popup-error-foreground)] text-right"
+                >
+                    {queryError}
+                    {customQueryInput === customQuery &&
+                        ' Edit and save it or choose Reset.'}
+                </p>
+            )}
         </div>
     );
 }

@@ -250,6 +250,17 @@ describe('GitHub issue-search pagination', () => {
                 }),
         },
         {
+            label: 'a changed total count',
+            response: () => jsonResponse(searchPayload([searchItem(2)], 102)),
+        },
+        {
+            label: 'more rows than reported',
+            response: () =>
+                jsonResponse(
+                    searchPayload([searchItem(2), searchItem(3)], 101)
+                ),
+        },
+        {
             label: 'malformed payload',
             response: () =>
                 jsonResponse({
