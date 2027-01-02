@@ -204,6 +204,26 @@ half the requests. The longer interval saved only two more checks on the
 mixed day. Large searches can hit a cooldown before any savings. These
 fixtures give no evidence about actual workload sizes.
 
+## Cancellation and large searches
+
+The manager cases in `progressive-loading.unit.test.ts` hold individual
+GitHub responses and the last encryption guard. They cover cancellation,
+replacement, late cooldowns, stale popup actions, confirmation expiry, worker
+state loss and restoration. The adaptive alarm suite also grows a quiet
+search past 100 results. The large request-budget cases seed approval so
+they still exercise every page, worker and rate-limit guard.
+
+Chrome's progressive-loading journeys measure time from clicking Cancel to
+the first animation frame with Resume enabled, then reopen and check for
+extra GETs (`CANCEL_MEASUREMENT`). Firefox's grouping suite exercises the
+same controls in the actual toolbar panel with cached groups and held fetches.
+
+With one review page and one check page per PR, the manager fixture makes
+2 GETs before a warning, regardless of size. Continuing within 60 seconds
+uses the ordinary request budget. Repeating discovery adds 2 GETs. A warning
+and its decision each cost one encrypted preference write. Progress has no
+storage writes. These synthetic workloads do not predict typical usage.
+
 ## Progressive loading
 
 `tests/e2e/progressive-loading.e2e.test.ts` holds intercepted GitHub responses.
@@ -227,6 +247,7 @@ encryption and CPU costs.
 |    20 |                    62 |              400 |                        1,200 |
 |    40 |                   122 |              400 |                        2,200 |
 |   100 |                   302 |              400 |                        5,200 |
+|   101 |                   306 |              500 |                        5,500 |
 |   250 |                   754 |              600 |                       13,000 |
 |   500 |                 1,506 |              800 |                       25,600 |
 | 1,000 |                 3,011 |            1,300 |                       51,100 |

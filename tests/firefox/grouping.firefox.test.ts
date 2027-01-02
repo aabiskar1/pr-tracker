@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import { readAppData, responseFor, seedEncryptedState } from '../e2e/harness';
-import { appData, POPULATED_PRS } from '../e2e/fixtures';
+import { appData, POPULATED_PRS, progressivePRs } from '../e2e/fixtures';
 
 let browser: Browser;
 let page: Page;
@@ -33,6 +33,10 @@ const prs = [
         html_url: `https://github.com/${'C'.repeat(39)}/${'repository-'.repeat(9)}/pull/113`,
     },
 ];
+
+const defaultResponse = async (url: string) =>
+    responseFor(url, { pullRequests: prs });
+let respond = defaultResponse;
 
 async function open() {
     const popup = await browser.newPage();
@@ -124,7 +128,7 @@ beforeAll(async () => {
     await browser.installExtension(path.resolve('.output/firefox-mv2'));
     page = await open();
     await page.exposeFunction('groupingResponse', (url: string) =>
-        responseFor(url, { pullRequests: prs })
+        respond(url)
     );
     await page.evaluate(async () => {
         const api = (
@@ -139,8 +143,18 @@ beforeAll(async () => {
                 ) => Promise<{ status: number; body: unknown }>;
             }
         ).groupingResponse;
-        background.fetch = async (input) => {
-            const result = await response(String(input));
+        background.fetch = async (input, init) => {
+            // Model native fetch cancellation even while the fixture is held in Node.
+            const result = await Promise.race([
+                response(String(input)),
+                new Promise<never>((_, reject) =>
+                    init?.signal?.addEventListener(
+                        'abort',
+                        () => reject(init.signal?.reason),
+                        { once: true }
+                    )
+                ),
+            ]);
             return new background.Response(JSON.stringify(result.body), {
                 status: result.status,
                 headers: { 'Content-Type': 'application/json' },
@@ -197,7 +211,7 @@ it.each(['light', 'dark'] as const)(
         }>(`
         const summary = popup.querySelector('[data-testid="grouping-summary"]');
         const select = popup.querySelector('[name="pr-grouping"]');
-        const bulk = popup.querySelector('.grouping-controls button');
+        const bulk = popup.querySelector('[aria-label="Repository actions"] button');
         const heading = popup.querySelector('.repository-group-toggle');
         sendAsyncMessage('grouping-result', {
             theme: popup.documentElement.dataset.theme, label: select.labels[0].textContent,
@@ -251,7 +265,7 @@ it.each(['light', 'dark'] as const)(
             badges: [...popup.querySelectorAll('.popup-repo-badge')].map(badge => ({ title: badge.title, text: badge.textContent })),
             descriptions: [...popup.querySelectorAll('.pr-card-link')].map(link => link.getAttribute('aria-description')),
             summary: popup.querySelector('[data-testid="grouping-summary"]').textContent,
-            bulk: popup.querySelectorAll('.grouping-controls button').length,
+            bulk: popup.querySelectorAll('[aria-label="Repository actions"] button').length,
         });
     `);
         expect(flat).toMatchObject({ summary: '3 PRs', bulk: 0 });
@@ -343,6 +357,114 @@ it.each(['light', 'dark'] as const)(
     },
     30000
 );
+
+it('confirms, reopens, cancels and resets a saved broad search in the Firefox toolbar', async () => {
+    const data = appData(prs);
+    data.preferences!.grouping = {
+        mode: 'repository',
+        collapsedRepositories: [],
+    };
+    data.preferences!.customQuery = 'is:pr abcd';
+    const requests: string[] = [];
+    const held = Promise.withResolvers<void>();
+    const matches = progressivePRs(250);
+    let custom = true;
+    respond = async (url) => {
+        requests.push(url);
+        const results = custom ? matches : prs;
+        if (
+            custom &&
+            /\/pulls\/\d+$/.test(url) &&
+            Number(url.split('/').at(-1)) > 1005
+        )
+            await held.promise;
+        return responseFor(url, { pullRequests: results });
+    };
+    const close = () =>
+        evaluateChrome(
+            'document.getElementById("customizationui-widget-panel").hidePopup(); true'
+        );
+    const control = async (label: string, click = false) =>
+        vi.waitFor(
+            async () => {
+                const ready = await inToolbar<boolean>(`
+                    const button = popup.querySelector('[aria-label="${label}"]');
+                    const rect = button?.getBoundingClientRect();
+                    const visible = !!rect && !button.disabled &&
+                        rect.left >= 0 && rect.right <= content.innerWidth &&
+                        rect.top >= 0 && rect.bottom <= content.innerHeight &&
+                        button.contains(popup.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+                    if (visible && ${click}) button.click();
+                    sendAsyncMessage('grouping-result', visible);
+ `);
+                expect(ready).toBe(true);
+            },
+            { timeout: 5000 }
+        );
+    const progress = async () =>
+        vi.waitFor(
+            async () => {
+                expect(
+                    await inToolbar(
+                        `sendAsyncMessage('grouping-result', [
+                            popup.querySelector('[data-refresh-stage]')?.textContent,
+                            popup.querySelectorAll('[data-pr-id]').length,
+                            popup.documentElement.scrollWidth <= content.innerWidth,
+                            !!popup.querySelector('.popup-header [aria-label="Cancel refresh"]:enabled'),
+                            !popup.querySelector('[aria-label="Refresh Pull Requests"]')
+                        ]);`
+                    )
+                ).toEqual([
+                    'Loading pull requests… 5 of 250',
+                    3,
+                    true,
+                    true,
+                    true,
+                ]);
+            },
+            { timeout: 5000 }
+        );
+    try {
+        await seedEncryptedState(page, { data, theme: 'dark' });
+        await openToolbar();
+        await control('Continue large search');
+        await control('Reset to default search');
+        expect(requests).toHaveLength(2);
+        await control('Continue large search', true);
+        await progress();
+        await close();
+        await openToolbar();
+        await progress();
+        await control('Cancel refresh', true);
+        await control('Resume search');
+        expect((await readAppData(page)).pullRequests).toEqual(prs);
+        const count = requests.length;
+        await close();
+        await openToolbar();
+        await control('Resume search');
+        expect(requests).toHaveLength(count);
+        await control('Resume search', true);
+        await progress();
+        custom = false;
+        await control('Reset to default search', true);
+        await vi.waitFor(
+            async () => {
+                const stored = await readAppData(page);
+                expect(stored.preferences?.customQuery).toBeUndefined();
+                expect(stored.lastSuccessfulRefreshAt).toBeTruthy();
+                expect(stored.pullRequests.map((pr) => pr.id)).toEqual(
+                    prs.map((pr) => pr.id)
+                );
+            },
+            { timeout: 5000 }
+        );
+        await control('Refresh Pull Requests');
+    } finally {
+        held.resolve();
+        respond = defaultResponse;
+        await close();
+    }
+}, 30000);
 
 it('recovers an invalid saved search in the Firefox toolbar with Reset', async () => {
     const data = appData(prs);

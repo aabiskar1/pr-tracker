@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import browser from 'webextension-polyfill';
-import type { PreviewMessage } from '../refreshPreview';
+import type { PreviewMessage, RefreshProgress } from '../refreshPreview';
 import type { PullRequest } from '../types';
 
 type Preview = {
     id: number;
     query: string | null;
+    progress: RefreshProgress;
     getCards: () => PullRequest[];
 };
 
@@ -21,6 +22,8 @@ export function subscribeToPreview(
     let preview: {
         id: number;
         query: string | null;
+        sequence: number;
+        progress: RefreshProgress;
         cards: PullRequest[];
     } | null = null;
 
@@ -28,9 +31,14 @@ export function subscribeToPreview(
     // another message arrives before React reads it.
     const update = () => {
         if (!preview) return;
-        const { id, query, cards } = preview;
+        const { id, query, cards, progress } = preview;
         const length = cards.length;
-        publish({ id, query, getCards: () => cards.slice(0, length) });
+        publish({
+            id,
+            query,
+            progress,
+            getCards: () => cards.slice(0, length),
+        });
     };
 
     const receive = (value: unknown) => {
@@ -38,7 +46,13 @@ export function subscribeToPreview(
         if (!active || !message || !Number.isSafeInteger(message.id)) return;
         if (message.type === 'start' && message.id > revision) {
             revision = message.id;
-            preview = { id: revision, query: message.query, cards: [] };
+            preview = {
+                id: revision,
+                query: message.query,
+                sequence: message.sequence,
+                progress: message.progress,
+                cards: [],
+            };
             update();
         } else if (
             message.type === 'end' &&
@@ -59,12 +73,24 @@ export function subscribeToPreview(
                 });
             } else publish(null);
         } else if (
+            message.type === 'progress' &&
+            preview?.id === message.id &&
+            message.sequence > preview.sequence
+        ) {
+            preview.progress = message.progress;
+            preview.sequence = message.sequence;
+            update();
+        } else if (
             message.type === 'cards' &&
             preview?.id === message.id &&
             Array.isArray(message.cards) &&
             message.cards.length &&
             message.offset === preview.cards.length
         ) {
+            if (message.sequence > preview.sequence) {
+                preview.progress = message.progress;
+                preview.sequence = message.sequence;
+            }
             preview.cards.push(...message.cards);
             update();
         }

@@ -242,7 +242,11 @@ it('delivers completed cards through a Firefox popup port before publishing the 
             '[data-testid="grouping-summary"]',
             '3 PRs so far'
         );
-        expect(await page.$('.popup-header [aria-busy="true"]')).not.toBeNull();
+        expect(
+            await page.$('.popup-header [aria-label="Cancel refresh"]:enabled')
+        ).not.toBeNull();
+        expect(await page.$('[aria-label="Refresh Pull Requests"]')).toBeNull();
+        await waitForText(page, '[data-refresh-stage="load"]', '3 of 4');
         expect(
             await page.$eval('[data-pr-id="1001"] .pr-card-link', (link) =>
                 link.getAttribute('href')

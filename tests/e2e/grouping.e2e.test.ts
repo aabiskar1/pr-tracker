@@ -447,7 +447,7 @@ describe('repository grouping', () => {
                     '[name="pr-grouping"]'
                 )!;
                 const bulk = document.querySelector(
-                    '.grouping-controls button'
+                    '[aria-label="Repository actions"] button'
                 )!;
                 const heading = document.querySelector(
                     '.repository-group-toggle'
@@ -503,7 +503,9 @@ describe('repository grouping', () => {
                     (element) => element.textContent
                 )
             ).toBe('2 PRs');
-            expect(await page.$$('.grouping-controls button')).toHaveLength(0);
+            expect(
+                await page.$$('[aria-label="Repository actions"] button')
+            ).toHaveLength(0);
             expect(
                 await page.$$eval('.popup-repo-badge', (elements) =>
                     elements.map((element) => ({

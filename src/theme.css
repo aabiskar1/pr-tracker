@@ -260,6 +260,18 @@ a:hover {
     --query-error: var(--popup-error-border);
 }
 
+.screen-prlist .query-paused {
+    color: #925600;
+}
+
+[data-theme='dark'] .screen-prlist .query-paused {
+    color: #e3b341;
+}
+
+.screen-prlist .search-decision[aria-label='Resume search'] {
+    background: var(--popup-status-passing);
+}
+
 .screen-prlist #custom-query-error {
     color: var(--query-error);
 }
@@ -281,6 +293,7 @@ a:hover {
     height: 31px;
 }
 
+.screen-prlist .search-decision,
 .screen-prlist button[data-slot='button'][aria-label='Refresh Pull Requests'],
 .screen-prlist
     button[data-slot='button'][aria-label='Save custom search query'],
@@ -294,6 +307,7 @@ a:hover {
     opacity: 1;
 }
 
+.screen-prlist button[data-slot='button'][aria-label='Cancel refresh'],
 .screen-prlist button[data-slot='button'][aria-label='Refresh Pull Requests'],
 .screen-prlist button[data-slot='button'][aria-label='Sign Out'],
 .screen-prlist
@@ -349,6 +363,25 @@ a:hover {
 
 .screen-prlist .theme-toggle-switch + span {
     color: var(--popup-heading);
+}
+
+.popup-header [aria-label='Cancel refresh'] {
+    color: var(--destructive);
+    box-shadow: inset 0 0 0 1px
+        color-mix(in srgb, currentColor 65%, transparent);
+}
+
+[data-theme='dark'] .popup-header [aria-label='Cancel refresh'] {
+    color: var(--popup-error-border);
+}
+
+.popup-header [aria-label='Cancel refresh']:hover {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.popup-header [aria-label='Cancel refresh']:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
 }
 
 /* Keep header actions compact with a comfortable click target. */

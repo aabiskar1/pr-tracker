@@ -6,6 +6,8 @@ import {
     installGitHubApiMock,
     openCleanPopup,
     readAppData,
+    openSeededPopup,
+    resetManualRefreshThrottle,
     seedEncryptedState,
     waitForDashboard,
     waitForText,
@@ -107,9 +109,10 @@ it('opens completed cards before the last CI response without publishing a parti
             { visible: true, timeout: 5000 }
         );
         expect(await page.$('[data-pr-id="1040"]')).toBeNull();
-        expect(await page.$(`${refresh}[aria-busy="true"]`)).not.toBeNull();
+        expect(await page.$(refresh)).toBeNull();
+        expect(await page.$(cancel)).not.toBeNull();
         expect(await page.$('.pr-loading')).toBeNull();
-        expect(await page.$('.refresh-in-progress')).not.toBeNull();
+        expect(await page.$('[data-refresh-stage="load"]')).not.toBeNull();
         expect(
             await page.$eval(
                 '[data-testid="last-checked"]',
@@ -192,7 +195,8 @@ it('replays completed cards on reopening without a second fetch or waiting for t
         await page.close();
         page = await openExtensionPopup();
         await waitForText(page, summary, '7 PRs so far');
-        expect(await page.$(`${refresh}[aria-busy="true"]`)).not.toBeNull();
+        expect(await page.$(refresh)).toBeNull();
+        expect(await page.$(cancel)).not.toBeNull();
         expect(await readAppData(page)).toEqual(emptyData());
         expect(github.requests).toHaveLength(26);
     } finally {
@@ -237,6 +241,9 @@ it('removes temporary cards on required failure and recovers on manual refresh',
 it('retires stale previews as soon as another popup selects a different query', async () => {
     const a = holdRequests((url) => url.includes('/fixed-sha-1004/check-runs'));
     const b = holdRequests((url) => url.includes('/fixed-sha-1008/check-runs'));
+    // Supersession aborts A immediately. Hold B's lookup so no legitimate
+    // replacement card can race the assertion that A's preview disappeared.
+    const lookup = holdRequests((url) => url.endsWith('/user'));
     const prs = progressivePRs(8);
     const replacement = 'is:pr repo:acme/replacement';
     github.setScenario({
@@ -249,7 +256,8 @@ it('retires stale previews as soon as another popup selects a different query', 
         await waitForText(page, summary, '3 PRs so far');
         github.setScenario({
             pullRequests: prs.slice(4),
-            beforeResponse: b.beforeResponse,
+            beforeResponse: (url) =>
+                lookup.beforeResponse(url) ?? b.beforeResponse(url),
         });
         await page.evaluate((customQuery) => {
             void chrome.runtime.sendMessage({
@@ -266,6 +274,7 @@ it('retires stale previews as soon as another popup selects a different query', 
             .toBe(replacement);
         expect(await cardIds()).toEqual([]);
         a.release();
+        lookup.release();
         await b.reached;
         await waitForText(page, summary, '3 PRs so far');
         expect(await cardIds()).toEqual([1005, 1006, 1007]);
@@ -276,6 +285,7 @@ it('retires stale previews as soon as another popup selects a different query', 
         expect(interim.lastSuccessfulRefreshAt).toBeUndefined();
     } finally {
         a.release();
+        lookup.release();
         b.release();
     }
     await waitForDashboard(page);
@@ -643,4 +653,210 @@ it('previews a default dashboard after password entry with no saved app data', a
     expect(await cardIds()).toEqual([1001, 1002, 1003, 1004]);
     expect((await readAppData(page)).pullRequests).toHaveLength(4);
     expect(github.requests).toHaveLength(16);
+});
+
+const cancel = '.popup-header [aria-label="Cancel refresh"]';
+const resume = '[aria-label="Resume search"]';
+const reset = '[aria-label="Reset to default search"]';
+const proceed = '[aria-label="Continue large search"]';
+const broad = 'is:pr abcd';
+
+async function saveQuery(text: string) {
+    await page.focus('.custom-query-input');
+    await page.$eval('.custom-query-input', (field) =>
+        (field as HTMLInputElement).select()
+    );
+    await page.type('.custom-query-input', text);
+    await page.keyboard.press('Enter');
+}
+
+it('declines a large replacement before page two, preserves the cache and only alerts for a later new match', async () => {
+    const original = progressivePRs(1);
+    page = await openSeededPopup(github, { data: appData(original) });
+    const notifications = () =>
+        page.evaluate(() => chrome.notifications.getAll());
+    const before = await readAppData(page);
+    github.resetRequests();
+    github.setScenario({ pullRequests: progressivePRs(250) });
+    await saveQuery(broad);
+    await page.waitForSelector(proceed);
+    await waitForText(page, '[role="status"]', 'GitHub found 250 results');
+    expect(github.requests).toHaveLength(2);
+    await page.close();
+    page = await openExtensionPopup();
+    await page.waitForSelector(proceed);
+    expect(await page.$(cancel)).toBeNull();
+    expect(await page.$(refresh + ':disabled')).not.toBeNull();
+    await page.click(
+        '.filter-bar-container [aria-label="Cancel large search"]'
+    );
+    await page.waitForSelector(resume);
+    const status = '.filter-bar-container [role="status"]';
+    await waitForText(page, status, 'Search paused.');
+    expect(await page.$(status + ' svg[aria-hidden="true"]')).not.toBeNull();
+    expect(github.requests).toHaveLength(2);
+    expect(await cardIds()).toEqual([1001]);
+    const paused = await readAppData(page);
+    expect(paused.pullRequests).toEqual(before.pullRequests);
+    expect(paused.oldPullRequests).toEqual(before.oldPullRequests);
+    expect(paused.lastSuccessfulRefreshAt).toBe(before.lastSuccessfulRefreshAt);
+    expect(paused.snapshotQuery).toBeNull();
+    expect(await notifications()).toEqual({});
+    const replacement = progressivePRs(3).slice(1);
+    github.setScenario({ pullRequests: replacement.slice(0, 1) });
+    await saveQuery('is:pr repo:acme/new');
+    await page.waitForSelector('[data-pr-id="1002"]');
+    await waitForDashboard(page);
+    expect(await notifications()).toEqual({});
+    github.setScenario({ pullRequests: replacement });
+    await resetManualRefreshThrottle();
+    await page.click(refresh);
+    await page.waitForSelector('[data-pr-id="1003"]');
+    await waitForDashboard(page);
+    expect(Object.keys(await notifications())).toHaveLength(1);
+    expect((await readAppData(page)).pendingNotificationPullRequestIds).toEqual(
+        []
+    );
+});
+
+it('continues from the first page and publishes the entire confirmed list only on success', async () => {
+    const prs = progressivePRs(101);
+    const held = holdRequests((url) =>
+        url.includes('/fixed-sha-1101/check-runs')
+    );
+    github.setScenario({
+        pullRequests: prs,
+        beforeResponse: held.beforeResponse,
+    });
+    await start();
+    try {
+        await page.waitForSelector(proceed);
+        expect(github.requests).toHaveLength(2);
+        await page.focus(proceed);
+        await page.keyboard.press('Enter');
+        await held.reached;
+        await waitForText(page, '[data-refresh-stage="load"]', '100 of 101');
+        expect(await cardIds()).toHaveLength(100);
+        expect((await readAppData(page)).pullRequests).toEqual([]);
+    } finally {
+        held.release();
+    }
+    await waitForDashboard(page);
+    await page.waitForSelector('[data-pr-id="1101"]');
+    expect((await readAppData(page)).pullRequests.map((pr) => pr.id)).toEqual(
+        prs.map((pr) => pr.id)
+    );
+    expect(github.requests).toHaveLength(306);
+    expect(await page.$(cancel)).toBeNull();
+});
+
+it.each(['discovery', 'enrichment', 'reset'])(
+    'recovers during %s, including across popup reopening',
+    async (stage) => {
+        const held = holdRequests((url) =>
+            stage === 'discovery'
+                ? url.includes('/search/issues')
+                : /\/pulls\/\d+$/.test(url) &&
+                  Number(url.split('/').at(-1)) > 1005
+        );
+        const data = emptyData();
+        data.preferences!.customQuery = broad;
+        github.setScenario({
+            pullRequests: progressivePRs(250),
+            beforeResponse: held.beforeResponse,
+        });
+        await start(data);
+        try {
+            if (stage !== 'discovery') {
+                await page.waitForSelector(proceed);
+                await page.click(proceed);
+            }
+            await held.reached;
+            await page.waitForSelector(cancel);
+            if (stage !== 'discovery') {
+                await waitForText(
+                    page,
+                    '[data-refresh-stage="load"]',
+                    '5 of 250'
+                );
+                await page.close();
+                page = await openExtensionPopup();
+                await waitForText(
+                    page,
+                    '[data-refresh-stage="load"]',
+                    '5 of 250'
+                );
+                expect(await cardIds()).toHaveLength(5);
+                expect(await page.$(cancel + ':enabled')).not.toBeNull();
+                expect(await page.$(refresh)).toBeNull();
+            }
+            const dispatched = github.requests.length;
+            if (stage === 'reset') {
+                github.setScenario({ pullRequests: progressivePRs(1) });
+                await page.click(reset);
+                await waitForDashboard(page);
+                await page.waitForFunction(
+                    () => document.querySelectorAll('[data-pr-id]').length === 1
+                );
+                const saved = await readAppData(page);
+                expect(saved.preferences?.customQuery).toBeUndefined();
+                expect(saved.pullRequests).toHaveLength(1);
+                expect(saved.snapshotQuery).toBeUndefined();
+                return;
+            }
+            const elapsed = await page.evaluate(async (selector) => {
+                const start = performance.now();
+                document.querySelector<HTMLButtonElement>(selector)!.click();
+                while (
+                    document.querySelector(selector) ||
+                    !document.querySelector(
+                        '[aria-label="Resume search"]:enabled'
+                    )
+                )
+                    await new Promise(requestAnimationFrame);
+                return Math.round(performance.now() - start);
+            }, cancel);
+            expect(await cardIds()).toEqual([]);
+            expect(await page.$('[role="alert"]')).toBeNull();
+            held.release();
+            await page.close();
+            page = await openExtensionPopup();
+            await page.waitForSelector(resume);
+            expect(await page.$(cancel)).toBeNull();
+            expect(await page.$(refresh + ':disabled')).not.toBeNull();
+            const paused = await readAppData(page);
+            expect(paused.preferences?.customQuery).toBe(broad);
+            expect(paused.pullRequests).toEqual([]);
+            expect(paused.lastSuccessfulRefreshAt).toBeUndefined();
+            expect(github.requests).toHaveLength(dispatched);
+            console.info('CANCEL_MEASUREMENT', {
+                stage,
+                elapsed,
+                dispatched,
+                after: github.requests.length - dispatched,
+            });
+        } finally {
+            held.release();
+        }
+    }
+);
+
+it('allows Reset in a saved broad search warning beyond the GitHub ceiling', async () => {
+    const data = emptyData();
+    data.preferences!.customQuery = broad;
+    github.setScenario({ pullRequests: progressivePRs(1001) });
+    await start(data);
+    await page.waitForSelector(proceed);
+    await waitForText(
+        page,
+        '[role="status"]',
+        'Only the first 1,000 are available'
+    );
+    expect(github.requests).toHaveLength(2);
+    github.setScenario({ pullRequests: progressivePRs(1) });
+    await page.click(reset);
+    await page.waitForSelector('[data-pr-id="1001"]');
+    await waitForDashboard(page);
+    expect((await readAppData(page)).preferences?.searchHold).toBeUndefined();
+    expect(github.requests).toHaveLength(9);
 });

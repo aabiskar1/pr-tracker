@@ -5,11 +5,18 @@ import {
     decryptHiddenPrIds,
 } from '../services/secureStorage';
 import { validateCustomQuery, type QueryError } from '../utils/customQuery';
-import type { AppData } from '../types';
+import type { AppData, SearchAction } from '../types';
 import { fetchPullRequests, handleApiError } from './api';
 import { createNotification, setBadgeText } from './notifications';
 import { state, constants } from './state';
-import { finishPreview, resetPreviews, startPreview } from './refreshPreview';
+import {
+    finishPreview,
+    resetPreviews,
+    startPreview,
+    isActivePreview,
+    reportProgress,
+    isPreviewSession,
+} from './refreshPreview';
 import { GitHubRequests } from './githubRequests';
 import {
     nextQuietChecks,
@@ -33,6 +40,7 @@ import {
     assertRefreshSessionValid,
     isRefreshSessionInvalidated,
     type RefreshSessionContext,
+    type SearchPage,
 } from './refreshSession';
 import {
     advancePullRequestNotificationState,
@@ -47,17 +55,115 @@ type InFlightRefresh = {
     started?: boolean;
     query: string | null | undefined;
     requests: GitHubRequests;
+    publishing?: boolean;
+    stop: () => void;
+    settled: Promise<void | QueryError>;
     promise: Promise<void | QueryError>;
 };
 
 let inFlightRefresh: InFlightRefresh | null = null;
+// Cancellation releases popup callers immediately. Later network work still
+// waits for dispatched requests and their cooldown writes.
+let draining: Promise<unknown> | undefined;
+const DISCOVERY_LIFETIME_MS = 60_000;
+type Discovery = {
+    id: string;
+    page: SearchPage;
+    user: { login: string; avatar_url: string };
+    expires: number;
+};
+let discovery: Discovery | undefined;
+
+export async function cancelRefresh(port: unknown, id: unknown) {
+    const job = inFlightRefresh;
+    if (
+        !job ||
+        job.publishing ||
+        !isPreviewSession(port) ||
+        !isActivePreview(id)
+    )
+        return false;
+    inFlightRefresh = null;
+    state.isCheckingPRs = false;
+    draining = job.settled;
+    job.controller.abort();
+    job.stop();
+    finishPreview(false);
+    delete manualThrottle._prTrackerLastManual;
+    // Save or Reset can still be encrypting. Preserve the requested selection
+    // even if Cancel invalidated that write. Only a custom query needs a pause.
+    if (
+        job.query !== undefined &&
+        (job.query !== null || !job.started) &&
+        state.sessionPassword
+    ) {
+        const saving = saveCustomQuery(
+            state.sessionPassword,
+            job.query,
+            () => state.sessionGeneration === job.generation,
+            () => setPolling(),
+            job.query ? { id: crypto.randomUUID() } : undefined
+        );
+        // A due alarm must not read the old preference while the pause encrypts.
+        draining = Promise.allSettled([job.settled, saving]);
+        await saving;
+    }
+    return true;
+}
+
+// The one-use ID is inside encrypted preferences. Claim it under the same
+// mutation queue as Save and Reset, including after a worker restart.
+export async function resolveSearchHold(
+    port: unknown,
+    id: unknown,
+    action: SearchAction
+) {
+    if (!isPreviewSession(port) || !state.sessionPassword || inFlightRefresh)
+        return false;
+    let claimed: string | undefined;
+    const valid = () => isPreviewSession(port) && !inFlightRefresh;
+    await updateEncryptedAppData(
+        state.sessionPassword,
+        (data) => {
+            const preferences = data.preferences;
+            const hold = preferences?.searchHold;
+            if (!preferences?.customQuery || !hold || hold.id !== id) return;
+            if ((hold.matches === undefined) !== (action === 'resume')) return;
+            claimed = preferences.customQuery;
+            if (action === 'pause')
+                preferences.searchHold = { id: crypto.randomUUID() };
+            else {
+                delete preferences.searchHold;
+                if (action === 'continue')
+                    preferences.largeSearchAccepted = true;
+            }
+        },
+        { isValid: valid, shouldWrite: () => !!claimed }
+    );
+    if (!claimed || !valid()) return false;
+    const reuse =
+        discovery &&
+        discovery.id === id &&
+        performance.now() < discovery.expires
+            ? discovery
+            : undefined;
+    discovery = undefined;
+    if (action !== 'pause') {
+        resetRefreshThrottles();
+        await checkPullRequests(true, claimed, undefined, reuse);
+    }
+    return true;
+}
 
 function retireInFlightRefresh(): void {
     resetPreviews();
+    discovery = undefined;
+    draining = undefined;
     const retiredRefresh = inFlightRefresh;
     if (!retiredRefresh) return;
 
     retiredRefresh.controller.abort();
+    retiredRefresh.stop();
     if (inFlightRefresh === retiredRefresh) {
         inFlightRefresh = null;
         state.isCheckingPRs = false;
@@ -115,7 +221,8 @@ function isThrottled(manual: boolean): boolean {
 export function checkPullRequests(
     isManualRefresh = false,
     customQueryFromMsg?: string | null,
-    scheduledTime?: number
+    scheduledTime?: number,
+    reuse?: Discovery
 ): Promise<void | QueryError> {
     // Reject before joining or retiring another refresh, starting a preview or saving.
     if (typeof customQueryFromMsg === 'string') {
@@ -154,7 +261,8 @@ export function checkPullRequests(
     )
         return Promise.resolve();
 
-    const controller = previous?.controller ?? new AbortController();
+    const controller = new AbortController();
+    const stopped = Promise.withResolvers<void>();
     const requests = new GitHubRequests();
     const sessionIsCurrent = () =>
         state.sessionGeneration === generation && !state.sessionLocked;
@@ -162,7 +270,11 @@ export function checkPullRequests(
         signal: controller.signal,
         isValid: () => sessionIsCurrent() && inFlightRefresh === job,
         requests,
+        onProgress: reportProgress,
+        firstPage: reuse?.page,
     };
+    const priorSettlement = previous?.settled ?? draining;
+    draining = undefined;
     const job: InFlightRefresh = {
         controller,
         generation,
@@ -170,26 +282,31 @@ export function checkPullRequests(
         scheduledTime,
         query: customQueryFromMsg,
         requests,
-        // Defer until the new owner is visible to the storage and request guards.
-        promise: Promise.resolve()
-            .then(() =>
-                coordinateRefresh(
-                    job,
-                    previous,
-                    refreshSession,
-                    sessionIsCurrent
-                )
+        stop: stopped.resolve,
+        settled: Promise.resolve().then(() =>
+            coordinateRefresh(
+                job,
+                previous,
+                refreshSession,
+                sessionIsCurrent,
+                priorSettlement,
+                reuse
             )
-            .finally(() => {
-                if (inFlightRefresh === job) {
-                    finishPreview(requests.outcome === 'success');
-                    inFlightRefresh = null;
-                    state.isCheckingPRs = false;
-                }
-            }),
+        ),
+        promise: stopped.promise,
     };
+    job.promise = Promise.race([job.settled, stopped.promise]).finally(() => {
+        if (inFlightRefresh === job) {
+            finishPreview(requests.outcome === 'success');
+            inFlightRefresh = null;
+            state.isCheckingPRs = false;
+        }
+    });
     state.isCheckingPRs = true;
     inFlightRefresh = job;
+    previous?.controller.abort();
+    previous?.stop();
+    if (customQueryFromMsg !== undefined) discovery = undefined;
     // Explicit selections retire the previous stream immediately, even while
     // the preference write or an older request's cooldown is still settling.
     if (job.query !== undefined)
@@ -204,7 +321,9 @@ async function coordinateRefresh(
     job: InFlightRefresh,
     previous: InFlightRefresh | null,
     session: RefreshSessionContext,
-    sessionIsCurrent: () => boolean
+    sessionIsCurrent: () => boolean,
+    priorSettlement: Promise<unknown> | undefined,
+    reuse?: Discovery
 ): Promise<void | QueryError> {
     const started = performance.now();
     const { requests, query } = job;
@@ -212,7 +331,7 @@ async function coordinateRefresh(
         // Save the preference immediately, but wait for the previous job's
         // cooldown even if this write fails or a third selection retires us.
         const [prior, saved] = await Promise.allSettled([
-            previous?.promise,
+            priorSettlement,
             query === undefined
                 ? undefined
                 : requireSessionPassword(session).then((password) =>
@@ -230,11 +349,19 @@ async function coordinateRefresh(
         const replacedQuery =
             previous?.query !== undefined &&
             !sameTrackingQuery(previous.query, query);
+        if (saved.value?.preferences?.searchHold) {
+            requests.outcome = 'suppressed';
+            return;
+        }
+        if (job.query)
+            session.requireConfirmation =
+                saved.value?.preferences?.largeSearchAccepted !== true;
         if (saved.value?.hasCards) delete session.onPullRequest;
         return await runPullRequestCheck(
             job,
             saved.value?.changed || replacedQuery,
-            session
+            session,
+            reuse
         );
     } catch (error) {
         if (!isRefreshSessionInvalidated(error, session)) throw error;
@@ -291,7 +418,8 @@ async function notifyOnFirstRun(): Promise<boolean> {
 async function runPullRequestCheck(
     job: InFlightRefresh,
     queryChanged: boolean,
-    refreshSession: RefreshSessionContext
+    refreshSession: RefreshSessionContext,
+    reuse?: Discovery
 ): Promise<void | QueryError> {
     const refreshStarted = performance.now();
     const { requests } = job;
@@ -376,11 +504,16 @@ async function runPullRequestCheck(
                     return error;
                 }
             }
+            if (job.query && appData.preferences?.searchHold) {
+                requests.outcome = 'suppressed';
+                return;
+            }
+            refreshSession.requireConfirmation =
+                !!job.query &&
+                appData.preferences?.largeSearchAccepted !== true;
+            const add = startPreview(job.query, refreshSession.isValid);
             if (!appData.pullRequests?.length)
-                refreshSession.onPullRequest = startPreview(
-                    job.query,
-                    refreshSession.isValid
-                );
+                refreshSession.onPullRequest = add;
         }
         // A non-scheduled attempt can replace an extended deadline early.
         if (job.scheduledTime === undefined) await setPolling();
@@ -398,32 +531,36 @@ async function runPullRequestCheck(
             return; // Silently return without showing error - user will authenticate when they open the popup
         }
 
-        // Get user info
-        const userResponse = await requests.get(
-            'user',
-            'https://api.github.com/user',
-            token,
-            refreshSession
-        );
-        assertRefreshSessionValid(refreshSession);
-        if (!userResponse) return;
-        if (!userResponse.ok) {
-            console.error(
-                `User info fetch failed with status: ${userResponse.status}`
-            );
-            const errorInfo = await handleApiError(
-                userResponse,
-                sessionNotification,
-                'User info fetch',
+        let user = reuse?.user;
+        if (!user) {
+            const userResponse = await requests.get(
+                'user',
+                'https://api.github.com/user',
+                token,
                 refreshSession
             );
             assertRefreshSessionValid(refreshSession);
-            if (errorInfo.rateLimit) requests.cooldown = errorInfo.rateLimit;
-            if (requests.cooldown) requests.outcome = 'interrupted';
-            return;
-        }
+            if (!userResponse) return;
+            if (!userResponse.ok) {
+                console.error(
+                    `User info fetch failed with status: ${userResponse.status}`
+                );
+                const errorInfo = await handleApiError(
+                    userResponse,
+                    sessionNotification,
+                    'User info fetch',
+                    refreshSession
+                );
+                assertRefreshSessionValid(refreshSession);
+                if (errorInfo.rateLimit)
+                    requests.cooldown = errorInfo.rateLimit;
+                if (requests.cooldown) requests.outcome = 'interrupted';
+                return;
+            }
 
-        const user = await userResponse.json();
+            user = await userResponse.json();
+        }
+        if (!user) return;
         assertRefreshSessionValid(refreshSession);
         if (typeof user.login === 'string') {
             try {
@@ -448,12 +585,34 @@ async function runPullRequestCheck(
             refreshSession,
             detailCache
         );
-        requests.cooldown ??= result.rateLimit;
+        if (result.status !== 'confirmation')
+            requests.cooldown ??= result.rateLimit;
         assertRefreshSessionValid(refreshSession);
+        if (result.status === 'confirmation') {
+            if (!job.query) return;
+            const id = crypto.randomUUID();
+            await saveCustomQuery(
+                sessionPassword,
+                job.query,
+                refreshSession.isValid,
+                () => setPolling(),
+                { id, matches: result.page.totalCount }
+            );
+            assertRefreshSessionValid(refreshSession);
+            discovery = {
+                id,
+                page: result.page,
+                user: { login: user.login, avatar_url: user.avatar_url },
+                expires: performance.now() + DISCOVERY_LIFETIME_MS,
+            };
+            requests.outcome = 'suppressed';
+            return;
+        }
         if (result.status !== 'success') {
             requests.outcome = result.status;
             return;
         }
+        reportProgress({ stage: 'finish' });
         const uniquePRs = result.pullRequests;
         if (!requests.cooldown) await clearGitHubRateLimitCooldown();
         assertRefreshSessionValid(refreshSession);
@@ -505,7 +664,13 @@ async function runPullRequestCheck(
                 appData.lastUpdated = new Date(checkedAt).toISOString();
                 appData.lastSuccessfulRefreshAt = appData.lastUpdated;
             },
-            { isValid: refreshSession.isValid }
+            {
+                isValid: refreshSession.isValid,
+                // The browser storage write cannot be withdrawn after dispatch.
+                beforeStore: () => {
+                    job.publishing = true;
+                },
+            }
         );
         assertRefreshSessionValid(refreshSession);
 

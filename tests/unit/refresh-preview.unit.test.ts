@@ -97,7 +97,13 @@ function receiver() {
     const receive = port.onMessage.addListener.mock.calls[0][0];
     const disconnect = port.onDisconnect.addListener.mock.calls[0][0];
     const start = (id: number, query: string | null = null) =>
-        receive({ type: 'start', id, query });
+        receive({
+            type: 'start',
+            id,
+            query,
+            sequence: 0,
+            progress: { stage: 'search', received: 0 },
+        });
     const cards = (id: number, offset: number, pr: number) =>
         receive({ type: 'cards', id, offset, cards: [{ id: pr }] });
     const end = (id: number, success: boolean) =>
@@ -111,6 +117,7 @@ function receiver() {
         cleanup,
         disconnect,
         start,
+        receive,
         cards,
         end,
         latest,
@@ -181,4 +188,25 @@ it('drops queued events and the preview on worker disconnect or popup cleanup', 
     fresh.cleanup();
     expect(fresh.latest()).toBeNull();
     expect(fresh.port.disconnect).toHaveBeenCalledOnce();
+});
+
+it('ignores stale progress sequences, other jobs and updates after terminal messages', () => {
+    const { receive, latest, start, end } = receiver();
+    const progress = (id: number, sequence: number) =>
+        receive({
+            type: 'progress',
+            id,
+            sequence,
+            progress: { stage: 'load', completed: sequence, total: 10 },
+        });
+    start(1);
+    progress(1, 5);
+    progress(1, 2);
+    expect(latest().progress.completed).toBe(5);
+    start(2);
+    progress(1, 6);
+    expect(latest().progress.stage).toBe('search');
+    end(2, false);
+    progress(2, 7);
+    expect(latest()).toBeNull();
 });

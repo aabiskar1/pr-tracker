@@ -114,7 +114,7 @@ PR Tracker operates no separate backend. See the
 
 Include `is:pr` or `type:pr` in a [GitHub search](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests).
 For example, try `is:pr review-requested:@me`, `repo:aabiskar1/pr-tracker type:pr`
-or `is:pr "fix authentication"`. Broad searches can take a while to load.
+or `is:pr "fix authentication"`.
 
 Choose **Save** or press Enter. Quoted text and exclusions such as `-is:pr`
 don't count. Remove any `is:issue` or `type:issue` qualifier. An invalid entry
@@ -123,6 +123,22 @@ stays editable and leaves your saved search and cards alone.
 If an older saved search fails this check, tracking pauses. Edit and save it
 or choose **Reset** to restore the default dashboard. Cached cards stay
 available. A complete search with no matches shows **No pull requests found**.
+
+If GitHub reports more than **100 results**, PR Tracker asks before fetching
+more pages or loading PR details. **Continue** remembers your choice for the
+current search. GitHub returns at most 1,000 results per search. Loading a
+large list can take time and use a substantial part of your GitHub API quota.
+
+During a refresh, the results row shows the current stage. **Cancel** replaces
+**Refresh** in the header while you can stop the check.
+The loading count tracks PRs processed before local filters. Closing
+the popup leaves the refresh running. Reopen it to check progress or cancel.
+
+Cancelling a custom search keeps the query and pauses automatic checks.
+Choose **Resume**, edit and save a different search, or use **Reset** beside
+Save to switch to the default dashboard, even while loading. Cancelling a
+default refresh stops just that check. Cached cards stay available and GitHub
+rate limits still apply.
 
 ## Privacy & Security
 

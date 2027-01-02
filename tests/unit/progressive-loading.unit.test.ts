@@ -10,6 +10,8 @@ import type { AppData } from '../../src/types';
 import {
     activatePullRequestSession,
     checkPullRequests,
+    cancelRefresh,
+    resolveSearchHold,
     invalidatePullRequestSession,
 } from '../../src/background/prManager';
 import { state } from '../../src/background/state';
@@ -168,6 +170,7 @@ it.each([
     [20, 62, 400, 1200],
     [40, 122, 400, 2200],
     [100, 302, 400, 5200],
+    [101, 306, 500, 5500],
     [250, 754, 600, 13000],
     [500, 1506, 800, 25600],
     [1000, 3011, 1300, 51100],
@@ -177,6 +180,7 @@ it.each([
     async (count, budget, first, complete) => {
         vi.useFakeTimers();
         const ids = Array.from({ length: count }, (_, i) => i + 1);
+        if (count > 100) fixture.data.preferences!.largeSearchAccepted = true;
         if (budget === 124) delete fixture.data.preferences!.customQuery;
         const start = Date.now();
         const searchStarted = Promise.withResolvers<void>();
@@ -502,4 +506,356 @@ it('cancels the batch timer on disconnect and replays completed cards only to a 
     });
     expect(requests).toHaveBeenCalledTimes(26);
     expect(fixture.data.pullRequests).toHaveLength(8);
+});
+
+it.each([0, 1, 99, 100, 101, 250, 500, 1000, 1001])(
+    'gates a previously saved %i-result search on its first page',
+    async (count) => {
+        const ids = Array.from({ length: count }, (_, i) => i + 1);
+        const requests = installFetch((url) => respond(url, ids));
+        const popup = listen();
+        const before = structuredClone(fixture.data);
+        await checkPullRequests();
+        if (count <= 100) {
+            expect(fixture.data.pullRequests).toHaveLength(count);
+            expect(requests).toHaveBeenCalledTimes(2 + count * 3);
+            expect(fixture.data.preferences?.searchHold).toBeUndefined();
+            return;
+        }
+        expect(requests).toHaveBeenCalledTimes(2);
+        const hold = fixture.data.preferences!.searchHold!;
+        expect(hold).toEqual({ id: expect.any(String), matches: count });
+        expect(fixture.data).toEqual({
+            ...before,
+            preferences: { ...before.preferences, searchHold: hold },
+        });
+        expect(popup.cards()).toEqual([]);
+        await checkPullRequests(false, undefined, Date.now());
+        expect(requests).toHaveBeenCalledTimes(2);
+        expect(encryptAppData).toHaveBeenCalledOnce();
+        expect(setBadgeText).not.toHaveBeenCalled();
+        expect(createNotification).not.toHaveBeenCalled();
+    }
+);
+
+const broad = Array.from({ length: 101 }, (_, i) => i + 1);
+const activeId = (popup: ReturnType<typeof listen>) =>
+    popup.sent.findLast((message) => message.type === 'start')!.id;
+
+it('can cancel an explicit selection even before any request or preference write', async () => {
+    const popup = listen();
+    const requests = installFetch((url) => respond(url, broad));
+    const refresh = checkPullRequests(true, 'is:pr abcd');
+    const cancel = cancelRefresh(popup.port.name, activeId(popup));
+    await refresh;
+    expect(await cancel).toBe(true);
+    expect(fixture.data.preferences).toMatchObject({
+        customQuery: 'is:pr abcd',
+        searchHold: { id: expect.any(String) },
+    });
+    expect(requests).not.toHaveBeenCalled();
+    expect(encryptAppData).toHaveBeenCalledOnce();
+});
+
+it.each(['/user', 'page=1', 'page=2', '/pulls/1', '/reviews', '/check-runs'])(
+    'revokes ownership immediately at %s, even with two popups and uncooperative fetch',
+    async (stage) => {
+        fixture.data.preferences!.largeSearchAccepted = true;
+        fixture.data.pendingNotificationPullRequestIds = [42];
+        fixture.data.lastSuccessfulRefreshAt = fixture.data.lastUpdated;
+        const before = structuredClone(fixture.data);
+        const held = Promise.withResolvers<AbortSignal>();
+        const release = Promise.withResolvers<void>();
+        const requests = installFetch(async (url, init) => {
+            if (url.includes(stage)) {
+                held.resolve(init!.signal!);
+                await release.promise;
+            }
+            return respond(url, broad);
+        });
+        const a = listen();
+        const refresh = checkPullRequests(false, undefined, Date.now());
+        const signal = await held.promise;
+        const b = listen();
+        const id = activeId(a);
+        expect(activeId(b)).toBe(id);
+        const count = requests.mock.calls.length;
+        expect(await cancelRefresh('old session', id)).toBe(false);
+        const cancelled = cancelRefresh(b.port.name, id);
+        expect(signal.aborted).toBe(true);
+        expect(state.isCheckingPRs).toBe(false);
+        expect(await cancelRefresh(a.port.name, id)).toBe(false);
+        await refresh;
+        expect(await cancelled).toBe(true);
+        for (const popup of [a, b])
+            expect(popup.sent.at(-1)).toEqual({
+                type: 'end',
+                id,
+                committed: false,
+            });
+        release.resolve();
+        await checkPullRequests(false, undefined, Date.now());
+        expect(requests).toHaveBeenCalledTimes(count);
+        expect(fixture.data).toEqual({
+            ...before,
+            preferences: {
+                ...before.preferences,
+                searchHold: { id: expect.any(String) },
+            },
+        });
+        expect(browser.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(createNotification).not.toHaveBeenCalled();
+        expect(setBadgeText).not.toHaveBeenCalled();
+        expect(fixture.saveCache).not.toHaveBeenCalled();
+        expect(state.polling).toBeUndefined();
+    }
+);
+
+it.each([true, false])(
+    'draws the cancellation boundary at storage dispatch (already dispatched %s)',
+    async (dispatched) => {
+        const reached = Promise.withResolvers<void>(),
+            release = Promise.withResolvers<void>();
+        const popup = listen();
+        vi.mocked(encryptAppData).mockImplementationOnce(
+            async (data, _password, guard) => {
+                if (dispatched) guard?.();
+                reached.resolve();
+                await release.promise;
+                if (!dispatched) guard?.();
+                fixture.data = structuredClone(data as AppData);
+            }
+        );
+        installFetch((url) => respond(url, [1]));
+        const refresh = checkPullRequests();
+        await reached.promise;
+        const id = activeId(popup);
+        const cancelled = cancelRefresh(popup.port.name, id);
+        release.resolve();
+        await refresh;
+        expect(await cancelled).toBe(!dispatched);
+        expect(await cancelRefresh(popup.port.name, id)).toBe(false);
+        expect(fixture.data.pullRequests).toHaveLength(dispatched ? 1 : 0);
+        expect(setBadgeText).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+        expect(!!fixture.data.lastSuccessfulRefreshAt).toBe(dispatched);
+    }
+);
+
+it.each([false, true])(
+    'allows immediate default replacement with a fresh signal and respects late cooldown (%s)',
+    async (limited) => {
+        const reached = Promise.withResolvers<AbortSignal>(),
+            release = Promise.withResolvers<void>();
+        const popup = listen();
+        let first = true;
+        const requests = installFetch(async (url, init) => {
+            if (first) {
+                first = false;
+                reached.resolve(init!.signal!);
+                await release.promise;
+                if (limited)
+                    return jsonResponse({}, 429, { 'Retry-After': '120' });
+            }
+            return respond(url, [1]);
+        });
+        const initial = checkPullRequests();
+        const old = await reached.promise;
+        const id = activeId(popup);
+        const cancelled = cancelRefresh(popup.port.name, id);
+        const reset = checkPullRequests(true, null);
+        expect(await cancelRefresh(popup.port.name, id)).toBe(false);
+        expect(old.aborted).toBe(true);
+        await initial;
+        expect(requests).toHaveBeenCalledOnce();
+        release.resolve();
+        await Promise.all([cancelled, reset]);
+        expect(fixture.data.preferences?.customQuery).toBeUndefined();
+        expect(fixture.data.preferences?.searchHold).toBeUndefined();
+        if (limited) {
+            expect(requests).toHaveBeenCalledOnce();
+            expect(fixture.local[GITHUB_RATE_LIMIT_COOLDOWN_KEY]).toBeDefined();
+        } else {
+            expect(requests.mock.calls[1][1]?.signal).not.toBe(old);
+            expect(requests.mock.calls[1][1]?.signal?.aborted).toBe(false);
+            expect(fixture.data.pullRequests).toHaveLength(1);
+        }
+    }
+);
+
+it('cancels the default refresh without pausing future manual or scheduled checks', async () => {
+    delete fixture.data.preferences!.customQuery;
+    const popup = listen();
+    const initial = checkPullRequests(true, null);
+    const fetch = installFetch((url) => respond(url, [1]));
+    await cancelRefresh(popup.port.name, activeId(popup));
+    await initial;
+    expect(fixture.data.preferences).toEqual({});
+    await checkPullRequests(true);
+    await checkPullRequests(false, undefined, Date.now());
+    expect(fetch).toHaveBeenCalledTimes(14);
+});
+
+it.each(['immediate', 'expired', 'restarted'])(
+    'claims a confirmation once with %s discovery',
+    async (mode) => {
+        const requests = installFetch((url) => respond(url, broad));
+        const port = previewPortName();
+        await checkPullRequests();
+        const id = fixture.data.preferences!.searchHold!.id;
+        if (mode === 'expired')
+            vi.spyOn(performance, 'now').mockReturnValue(
+                performance.now() + 65_000
+            );
+        if (mode === 'restarted') {
+            invalidatePullRequestSession();
+            activatePullRequestSession();
+            expect(await resolveSearchHold(port, id, 'continue')).toBe(false);
+            await checkPullRequests();
+        }
+        expect(requests).toHaveBeenCalledTimes(2);
+        const current = previewPortName();
+        expect(await resolveSearchHold(current, id, 'resume')).toBe(false);
+        expect(await resolveSearchHold(current, id, 'continue')).toBe(true);
+        expect(requests).toHaveBeenCalledTimes(
+            mode === 'immediate' ? 306 : 308
+        );
+        expect(fixture.data.pullRequests).toHaveLength(101);
+        expect(fixture.data.preferences).toEqual({
+            customQuery: 'is:pr',
+            largeSearchAccepted: true,
+        });
+        expect(await resolveSearchHold(current, id, 'continue')).toBe(false);
+        requests.mockClear();
+        await checkPullRequests(true, '  is:pr ');
+        await checkPullRequests(false, undefined, Date.now());
+        expect(requests).toHaveBeenCalledTimes(306);
+        await checkPullRequests(true, 'is:pr new');
+        expect(fixture.data.preferences?.largeSearchAccepted).toBeUndefined();
+        expect(fixture.data.preferences?.searchHold?.matches).toBe(101);
+        expect(requests).toHaveBeenCalledTimes(308);
+        expect(await resolveSearchHold(current, id, 'continue')).toBe(false);
+    }
+);
+
+it('keeps a declined selection paused through restoration, then asks again on explicit resume', async () => {
+    const requests = installFetch((url) => respond(url, broad));
+    await checkPullRequests();
+    const id = fixture.data.preferences!.searchHold!.id;
+    await resolveSearchHold(previewPortName(), id, 'pause');
+    invalidatePullRequestSession();
+    activatePullRequestSession();
+    await checkPullRequests();
+    await checkPullRequests(true);
+    await checkPullRequests(false, undefined, Date.now());
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(await resolveSearchHold(previewPortName(), id, 'continue')).toBe(
+        false
+    );
+    const paused = fixture.data.preferences!.searchHold!;
+    expect(paused.matches).toBeUndefined();
+    await resolveSearchHold(previewPortName(), paused.id, 'resume');
+    expect(requests).toHaveBeenCalledTimes(4);
+    expect(fixture.data.preferences!.searchHold?.matches).toBe(101);
+});
+
+it('batches cached progress by deduplicated URL and skips failures and duplicate IDs', async () => {
+    vi.useFakeTimers();
+    fixture.data.pullRequests = [{ id: 42 }] as AppData['pullRequests'];
+    const popup = listen();
+    const reached = Promise.withResolvers<void>(),
+        release = Promise.withResolvers<void>();
+    installFetch(async (url) => {
+        if (url.includes('/search/issues'))
+            return searchResponse([1, 1, 2, 3, 4, 5, 6].map(searchItem));
+        if (url.endsWith('/pulls/2')) return jsonResponse(prDetail(1));
+        if (url.endsWith('/pulls/3')) return jsonResponse({}, 503);
+        if (url.endsWith('/pulls/6')) {
+            reached.resolve();
+            await release.promise;
+        }
+        return respond(url, []);
+    });
+    const refresh = checkPullRequests();
+    await reached.promise;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(popup.cards()).toEqual([]);
+    const progress = { stage: 'load', completed: 3, total: 6 };
+    expect(popup.sent.filter((m) => m.type === 'progress')).toMatchObject([
+        { progress },
+    ]);
+    expect(listen().sent).toMatchObject([{ type: 'start', progress }]);
+    release.resolve();
+    await refresh;
+    expect(popup.sent.at(-1)).toMatchObject({ type: 'end', committed: false });
+    expect(fixture.data.pullRequests).toEqual([{ id: 42 }]);
+});
+
+it('counts raw pages during discovery and only batches completed work, including optional fallbacks', async () => {
+    vi.useFakeTimers();
+    fixture.data.preferences!.largeSearchAccepted = true;
+    const popup = listen();
+    const reached = Promise.withResolvers<void>(),
+        release = Promise.withResolvers<void>();
+    installFetch(async (url) => {
+        if (url.endsWith('page=2')) {
+            reached.resolve();
+            await release.promise;
+        }
+        if (url.includes('check-runs')) return jsonResponse({}, 503);
+        return respond(url, broad);
+    });
+    const refresh = checkPullRequests();
+    await reached.promise;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(popup.sent.at(-1)).toMatchObject({
+        progress: { stage: 'search', received: 100 },
+    });
+    release.resolve();
+    await refresh;
+    expect(popup.sent[2]).toMatchObject({
+        progress: { stage: 'load', completed: 1, total: 101 },
+    });
+    expect(popup.cards()[0].ci_status).toBe('unknown');
+    expect(popup.sent.at(-2)).toMatchObject({ progress: { stage: 'finish' } });
+    expect(popup.sent.length).toBeLessThan(7);
+});
+
+it('serialises an alarm racing a cancellation write and preserves the pause across a restart', async () => {
+    const reached = Promise.withResolvers<void>(),
+        release = Promise.withResolvers<void>();
+    vi.mocked(encryptAppData).mockImplementationOnce(
+        async (data, _password, guard) => {
+            reached.resolve();
+            await release.promise;
+            guard?.();
+            fixture.data = structuredClone(data as AppData);
+        }
+    );
+    const popup = listen();
+    const requests = installFetch((url) => respond(url, [1]));
+    const initial = checkPullRequests(true, 'is:pr');
+    const cancel = cancelRefresh(popup.port.name, activeId(popup));
+    await reached.promise;
+    const alarm = checkPullRequests(false, undefined, Date.now());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(requests).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([initial, cancel, alarm]);
+    invalidatePullRequestSession();
+    activatePullRequestSession();
+    await checkPullRequests();
+    expect(requests).not.toHaveBeenCalled();
+    expect(fixture.data.preferences?.searchHold?.id).toBeTruthy();
+});
+
+it('retains the default selection when cancellation beats the Reset preference write', async () => {
+    fixture.data.preferences!.largeSearchAccepted = true;
+    const requests = installFetch((url) => respond(url, [1]));
+    const popup = listen();
+    const reset = checkPullRequests(true, null);
+    await cancelRefresh(popup.port.name, activeId(popup));
+    await reset;
+    expect(fixture.data.preferences).toEqual({});
+    expect(fixture.data.snapshotQuery).toBe('is:pr');
+    expect(requests).not.toHaveBeenCalled();
 });

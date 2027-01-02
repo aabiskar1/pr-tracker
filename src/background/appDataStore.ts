@@ -6,7 +6,7 @@ import {
     encryptAppData,
     encryptHiddenPrIds,
 } from '../services/secureStorage';
-import type { AppData, AppDataMutation } from '../types';
+import type { AppData, AppDataMutation, SearchHold } from '../types';
 import {
     GroupingMutationSchemas,
     normalizeGroupingPreferences,
@@ -17,6 +17,7 @@ import {
 type AppDataMutator = (data: AppData) => void | Promise<void>;
 type AppDataUpdateOptions = {
     isValid?: () => boolean;
+    beforeStore?: () => void;
     shouldWrite?: (data: AppData) => boolean;
 };
 
@@ -117,7 +118,10 @@ export function updateEncryptedAppData(
         if (options.shouldWrite && !options.shouldWrite(latestData)) {
             return latestData;
         }
-        await encryptAppData(latestData, password, assertValid);
+        await encryptAppData(latestData, password, () => {
+            assertValid();
+            options.beforeStore?.();
+        });
         return latestData;
     });
 
@@ -151,7 +155,8 @@ export async function saveCustomQuery(
     password: string,
     query: string | null,
     isValid: () => boolean,
-    onQueryChange: () => Promise<void>
+    onQueryChange: () => Promise<void>,
+    hold?: SearchHold
 ) {
     let changed = false;
     let edited = false;
@@ -160,10 +165,15 @@ export async function saveCustomQuery(
         async (data) => {
             data.preferences ??= {};
             const previous = data.preferences.customQuery ?? null;
-            if (previous === query) return;
+            if (previous === query && !hold) return;
             edited = true;
             changed = !sameTrackingQuery(previous, query);
-            if (changed) await onQueryChange();
+            if (changed) {
+                await onQueryChange();
+                delete data.preferences.largeSearchAccepted;
+                delete data.preferences.searchHold;
+            }
+            if (hold) data.preferences.searchHold = hold;
             if (data.snapshotQuery === undefined) data.snapshotQuery = previous;
             // Preserve the user's text, but padding around the search doesn't
             // change which result owns the notification baseline.
@@ -174,7 +184,11 @@ export async function saveCustomQuery(
         },
         { isValid, shouldWrite: () => edited }
     );
-    return { changed, hasCards: saved.pullRequests.length > 0 };
+    return {
+        changed,
+        hasCards: saved.pullRequests.length > 0,
+        preferences: saved.preferences,
+    };
 }
 
 export function applyAppDataMutation(

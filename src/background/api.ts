@@ -1,3 +1,4 @@
+import { LARGE_SEARCH_THRESHOLD, SEARCH_RESULT_LIMIT } from '../refreshPreview';
 import browser from 'webextension-polyfill';
 import type {
     GitHubReview,
@@ -20,9 +21,15 @@ import {
 import {
     assertRefreshSessionValid,
     type RefreshSessionContext,
+    type SearchPage,
 } from './refreshSession';
 
+type Confirmation = {
+    status: 'confirmation';
+    page: SearchPage;
+};
 export type PullRequestFetchResult =
+    | Confirmation
     | {
           status: 'success';
           pullRequests: PullRequest[];
@@ -55,7 +62,6 @@ type SearchFetchResult =
 // Constants
 const NOTIFICATION_ICON = 'icons/icon-128.png';
 const SEARCH_RESULTS_PER_PAGE = 100;
-const SEARCH_RESULT_LIMIT = 1000;
 const SEARCH_MAX_PAGES = SEARCH_RESULT_LIMIT / SEARCH_RESULTS_PER_PAGE;
 const REVIEWS_PER_PAGE = 100;
 const REVIEWS_MAX_PAGES = 10;
@@ -554,12 +560,7 @@ function isOrdinaryIssue(item: Record<string, unknown>): boolean {
     );
 }
 
-function parseSearchResponse(value: unknown): {
-    totalCount: number;
-    incompleteResults: boolean;
-    rawCount: number;
-    urls: string[];
-} | null {
+function parseSearchResponse(value: unknown): SearchPage | null {
     if (!isRecord(value)) return null;
 
     const totalCount = value.total_count;
@@ -567,7 +568,7 @@ function parseSearchResponse(value: unknown): {
     const items = value.items;
     if (
         typeof totalCount !== 'number' ||
-        !Number.isInteger(totalCount) ||
+        !Number.isSafeInteger(totalCount) ||
         totalCount < 0 ||
         typeof incompleteResults !== 'boolean' ||
         !Array.isArray(items) ||
@@ -598,13 +599,23 @@ async function fetchSearchResults(
     token: string,
     context: string,
     requests: GitHubRequests,
-    refreshSession?: RefreshSessionContext
-): Promise<SearchFetchResult> {
+    refreshSession?: RefreshSessionContext,
+    firstPage?: SearchPage
+): Promise<SearchFetchResult | Confirmation> {
     const urls: string[] = [];
-    let received = 0;
-    let targetCount: number | null = null;
+    let received = firstPage?.rawCount ?? 0;
+    let targetCount = firstPage
+        ? Math.min(firstPage.totalCount, SEARCH_RESULT_LIMIT)
+        : null;
+    if (firstPage) {
+        urls.push(...firstPage.urls);
+        refreshSession?.onProgress?.({
+            stage: 'search',
+            received: firstPage.rawCount,
+        });
+    }
 
-    for (let page = 1; page <= SEARCH_MAX_PAGES; page += 1) {
+    for (let page = firstPage ? 2 : 1; page <= SEARCH_MAX_PAGES; page += 1) {
         assertRefreshSessionValid(refreshSession);
         const pageContext = `${context} (page ${page})`;
         let response: Response | undefined;
@@ -653,6 +664,17 @@ async function fetchSearchResults(
             console.error(`${pageContext} returned an inconsistent count`);
             return { status: 'failure', context: pageContext };
         }
+        if (
+            page === 1 &&
+            refreshSession?.requireConfirmation &&
+            data.totalCount > LARGE_SEARCH_THRESHOLD &&
+            data.rawCount === SEARCH_RESULTS_PER_PAGE
+        )
+            return { status: 'confirmation', page: data };
+        refreshSession?.onProgress?.({
+            stage: 'search',
+            received: data.rawCount,
+        });
         urls.push(...data.urls);
         if (received === targetCount) return { status: 'success', urls };
 
@@ -722,9 +744,11 @@ export async function fetchPullRequests(
             token,
             'Custom PR search',
             requests,
-            refreshSession
+            refreshSession,
+            refreshSession?.firstPage
         );
         assertRefreshSessionValid(refreshSession);
+        if (customResult.status === 'confirmation') return customResult;
         if (customResult.status === 'failure') {
             if (requests.cooldown) return incomplete();
             // A 422 can also mean the search is inaccessible or was rejected as spam.
@@ -781,14 +805,14 @@ export async function fetchPullRequests(
         assertRefreshSessionValid(refreshSession);
 
         if (
-            authoredResult.status === 'failure' ||
-            reviewResult.status === 'failure' ||
-            reviewedResult.status === 'failure'
+            authoredResult.status !== 'success' ||
+            reviewResult.status !== 'success' ||
+            reviewedResult.status !== 'success'
         ) {
-            if (requests.cooldown) return incomplete();
             const failure = [authoredResult, reviewResult, reviewedResult].find(
                 (result) => result.status === 'failure'
-            )!;
+            );
+            if (requests.cooldown || !failure) return incomplete();
             await reportSearchFailure(
                 failure,
                 createNotification,
@@ -812,6 +836,14 @@ export async function fetchPullRequests(
     }
 
     const prUrls = [...new Set(urls)];
+    const completedIds = new Set<number>();
+    const reportLoaded = () =>
+        refreshSession?.onProgress?.({
+            stage: 'load',
+            completed: completedIds.size,
+            total: prUrls.length,
+        });
+    if (prUrls.length) reportLoaded();
 
     // Search indexing can lag a merge/close. Use canonical state for both
     // completed cards and the final list.
@@ -922,6 +954,8 @@ export async function fetchPullRequests(
             console.error('Error fetching PR details');
             return { status: 'failure' };
         }
+        completedIds.add(completed.id);
+        reportLoaded();
         if (include(completed)) refreshSession?.onPullRequest?.(completed);
         return { status: 'success', pullRequest: completed };
     };

@@ -2,12 +2,15 @@
 import browser from 'webextension-polyfill';
 import {
     connectPreview,
+    isPreviewSession,
     previewPortName,
 } from '@/src/background/refreshPreview';
 import { state, constants } from '@/src/background/state';
 import {
     activatePullRequestSession,
     checkPullRequests,
+    cancelRefresh,
+    resolveSearchHold,
     invalidatePullRequestSession,
     resetPullRequestManagerStateAfterAccountReset,
     resetPullRequestManagerStateForTests,
@@ -156,7 +159,7 @@ export default defineBackground(() => {
     browser.runtime.onMessage.addListener(function (
         message: unknown,
         _sender: unknown,
-        sendResponse: (response?: boolean | object) => void
+        sendResponse: (response?: boolean | object | string) => void
     ): true {
         if (!message || typeof message !== 'object') {
             sendResponse(false);
@@ -164,7 +167,32 @@ export default defineBackground(() => {
         }
         const typedMessage = message as Record<string, unknown>;
 
-        if (typedMessage.type === 'CHECK_PRS') {
+        if (
+            typedMessage.port !== undefined &&
+            !isPreviewSession(typedMessage.port)
+        ) {
+            // An open popup can outlive a worker. Never attach its controls
+            // to another unlocked session, even with the same numeric job ID.
+            sendResponse('reconnect');
+            return true;
+        }
+        if (typedMessage.type === 'CANCEL_REFRESH') {
+            cancelRefresh(typedMessage.port, typedMessage.id).then(
+                sendResponse,
+                () => sendResponse('save-failed')
+            );
+        } else if (typedMessage.type === 'SEARCH_DECISION') {
+            const { action, id, port } = typedMessage;
+            if (
+                action === 'continue' ||
+                action === 'pause' ||
+                action === 'resume'
+            )
+                resolveSearchHold(port, id, action).then(sendResponse, () =>
+                    sendResponse('save-failed')
+                );
+            else sendResponse(false);
+        } else if (typedMessage.type === 'CHECK_PRS') {
             const isManualRefresh = typedMessage.manual === true;
             const customQueryFromMsg = typedMessage.customQuery;
             if (

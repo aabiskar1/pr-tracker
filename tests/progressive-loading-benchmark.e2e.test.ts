@@ -49,6 +49,7 @@ it.each(cases)(
                 });
             } else {
                 data.preferences!.customQuery = 'is:pr org:acme';
+                if (count > 100) data.preferences!.largeSearchAccepted = true;
             }
             const held =
                 mode === 'first four'

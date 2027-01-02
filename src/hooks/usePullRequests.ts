@@ -8,6 +8,8 @@ import type {
     PullRequest,
     AppData,
     AppDataMutation,
+    SearchAction,
+    SearchHold,
     GroupingPreferences,
     GroupingMutation,
 } from '../types';
@@ -32,6 +34,8 @@ const DEFAULT_FILTERS: FilterState = {
     ciStatusVersion: 1,
 };
 
+const RECONNECT =
+    'The background session changed. Reopen PR Tracker and try again.';
 const REFRESH_COMMUNICATION_ERROR = 'Unable to refresh PRs. Please try again.';
 const QUERY_COMMUNICATION_ERROR =
     'Unable to update the custom query. Please try again.';
@@ -69,6 +73,7 @@ export function usePullRequests(
         null
     );
     const [queryError, setQueryError] = useState<QueryError>();
+    const [searchHold, setSearchHold] = useState<SearchHold>();
     const loadedQuery = useRef<string | undefined>(undefined);
     const queryInputEdited = useRef(false);
     const startupRefreshRef = useRef<Promise<void> | null>(null);
@@ -148,6 +153,9 @@ export function usePullRequests(
                     )
                         return;
                     const query = appData.preferences?.customQuery ?? '';
+                    setSearchHold(
+                        query ? appData.preferences?.searchHold : undefined
+                    );
                     if (loadedQuery.current !== query) {
                         loadedQuery.current = query;
                         setCustomQuery(query);
@@ -215,13 +223,18 @@ export function usePullRequests(
         query?: string | null
     ): Promise<void> => {
         if (query !== undefined) queryInputEdited.current = false;
-        const completed: boolean | QueryError =
+        const completed: boolean | QueryError | 'reconnect' =
             await browser.runtime.sendMessage({
                 type: 'CHECK_PRS',
                 password,
+                ...(previewPort ? { port: previewPort } : {}),
                 manual: true,
                 ...(typeof query === 'undefined' ? {} : { customQuery: query }),
             });
+        if (completed === 'reconnect') {
+            setGlobalError(RECONNECT);
+            return;
+        }
         if (
             completed &&
             completed !== true &&
@@ -238,18 +251,20 @@ export function usePullRequests(
     const runLoadingOperation = async (
         operation: () => Promise<void>,
         userMessage: string,
-        logMessage: string
+        logMessage: string,
+        replace = false
     ): Promise<void> => {
         if (
             authState !== 'authenticated' ||
             !password ||
-            refreshOperationRef.current
+            (refreshOperationRef.current && !replace)
         )
             return;
 
         const request = Symbol();
         refreshOperationRef.current = request;
         const isCurrent = () => refreshOperationRef.current === request;
+        if (replace) setIsStartupRefreshing(false);
         setIsLoading(true);
         setGlobalError('');
         try {
@@ -515,14 +530,18 @@ export function usePullRequests(
         authState === 'authenticated' &&
             !!password &&
             hasLoaded &&
-            hiddenIds !== null &&
-            committed.length === 0
+            hiddenIds !== null
             ? previewPort
             : undefined,
         confirmSnapshot
     );
     const pullRequests = useMemo(() => {
-        if (!preview || preview.query !== (customQuery || null) || !hiddenIds)
+        if (
+            committed.length ||
+            !preview ||
+            preview.query !== (customQuery || null) ||
+            !hiddenIds
+        )
             return committed;
         const cards = preview.getCards();
         if (hiddenIds.size > 0) {
@@ -674,7 +693,51 @@ export function usePullRequests(
         await runLoadingOperation(
             () => requestPullRequestRefresh(null),
             QUERY_COMMUNICATION_ERROR,
-            'Failed to reset the custom query:'
+            'Failed to reset the custom query:',
+            !!previewPort && (isCustomQueryActive || !!preview?.query)
+        );
+    };
+
+    const cancelRefresh = async () => {
+        if (!preview) return;
+        try {
+            const response = await browser.runtime.sendMessage({
+                type: 'CANCEL_REFRESH',
+                port: previewPort,
+                id: preview.id,
+            });
+            if (response === 'reconnect') setGlobalError(RECONNECT);
+            if (response === 'save-failed')
+                setGlobalError(
+                    'Refresh cancelled, but the pause could not be saved. Reset the search to prevent automatic retries.'
+                );
+        } catch {
+            setGlobalError(
+                'Could not reach the refresh. Reopen PR Tracker and try again.'
+            );
+        }
+    };
+
+    const decideSearch = async (action: SearchAction) => {
+        if (!searchHold) return;
+        await runLoadingOperation(
+            async () => {
+                const accepted = await browser.runtime.sendMessage({
+                    type: 'SEARCH_DECISION',
+                    action,
+                    id: searchHold.id,
+                    port: previewPort,
+                });
+                if (accepted === 'reconnect') {
+                    setGlobalError(RECONNECT);
+                    return;
+                }
+                if (accepted === 'save-failed')
+                    throw new Error('Failed to save search decision');
+                if (!accepted) await requestPullRequestReload();
+            },
+            QUERY_COMMUNICATION_ERROR,
+            'Could not update search'
         );
     };
 
@@ -749,9 +812,14 @@ export function usePullRequests(
         pullRequests,
         lastSuccessfulRefreshAt,
         previousQueryResults: previousQueryResults && committed.length > 0,
-        previewId: preview?.id,
+        previewId: committed.length ? undefined : preview?.id,
+        progress: preview?.progress,
+        cancelRefresh,
+        searchHold: preview ? undefined : searchHold,
+        decideSearch,
         filteredPRs,
         searchTerm,
+        isQueryBusy: isLoading || isStartupRefreshing,
         isLoading: isLoading || isStartupRefreshing || !!preview,
         isHydrating: !hasLoaded,
         isInitialLoading:
@@ -770,7 +838,7 @@ export function usePullRequests(
             if (queryError || (value && value === customQuery))
                 setQueryError(value ? validateCustomQuery(value) : undefined);
         },
-        isCustomQueryActive,
+        isCustomQueryActive: isCustomQueryActive || !!preview?.query,
         notificationsEnabled,
         globalError,
         setGlobalError,
