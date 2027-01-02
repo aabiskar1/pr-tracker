@@ -691,6 +691,9 @@ it('declines a large replacement before page two, preserves the cache and only a
         '.filter-bar-container [aria-label="Cancel large search"]'
     );
     await page.waitForSelector(resume);
+    const status = '.filter-bar-container [role="status"]';
+    await waitForText(page, status, 'Search paused.');
+    expect(await page.$(status + ' svg[aria-hidden="true"]')).not.toBeNull();
     expect(github.requests).toHaveLength(2);
     expect(await cardIds()).toEqual([1001]);
     const paused = await readAppData(page);

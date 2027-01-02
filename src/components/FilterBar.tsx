@@ -1,6 +1,6 @@
 import { SEARCH_RESULT_LIMIT } from '../refreshPreview';
 import type { SearchAction, SearchHold } from '../types';
-import { CircleAlert } from 'lucide-react';
+import { CircleAlert, CirclePause } from 'lucide-react';
 import {
     FaSort,
     FaFilter,
@@ -432,10 +432,20 @@ export function FilterBar({
                     )}
                 </form>
                 {searchHold && !isRefreshBusy && (
-                    <div className="col-start-3 mt-1 mb-1 flex items-center gap-2 text-xs text-left [contain:inline-size]">
+                    <div className="col-start-3 mt-1 mb-1 flex items-center gap-2 text-xs text-left [contain:inline-size] has-[.query-paused]:mt-0">
                         {searchHold.matches === undefined ? (
                             <>
-                                <span role="status">Search paused.</span>
+                                <span
+                                    role="status"
+                                    className="query-paused flex items-center gap-1"
+                                >
+                                    <CirclePause
+                                        aria-hidden="true"
+                                        size={14}
+                                        className="shrink-0"
+                                    />
+                                    Search paused.
+                                </span>
                                 <Button
                                     size="sm"
                                     className="search-decision h-6"

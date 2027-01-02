@@ -260,6 +260,18 @@ a:hover {
     --query-error: var(--popup-error-border);
 }
 
+.screen-prlist .query-paused {
+    color: #925600;
+}
+
+[data-theme='dark'] .screen-prlist .query-paused {
+    color: #e3b341;
+}
+
+.screen-prlist .search-decision[aria-label='Resume search'] {
+    background: var(--popup-status-passing);
+}
+
 .screen-prlist #custom-query-error {
     color: var(--query-error);
 }
