@@ -20,6 +20,18 @@ import {
 } from './fixtures.js';
 
 const refreshButton = '[aria-label="Refresh Pull Requests"]';
+const cancelButton = '.popup-header [aria-label="Cancel refresh"]';
+async function expectCancellable(page: Page) {
+    await page.waitForSelector(cancelButton + ':enabled', { visible: true });
+    expect(await page.$(refreshButton)).toBeNull();
+    expect(
+        await page.$('.grouping-controls [data-refresh-stage]')
+    ).not.toBeNull();
+    expect(
+        await page.$('.grouping-controls [aria-label="Cancel refresh"]')
+    ).toBeNull();
+}
+
 const saveQuery = '[aria-label="Save custom search query"]';
 const resetQuery = '[aria-label="Reset to default search"]';
 const queryInput = '[aria-label="Custom GitHub search query"]';
@@ -270,6 +282,28 @@ describe('manual refresh journey', () => {
         }
     );
 
+    it('cancels a default refresh by keyboard and restores the enabled header action', async () => {
+        const page = await openSeededPopup(github, {
+            data: appData(POPULATED_PRS),
+        });
+        pages.push(page);
+        const pause = github.pauseNextUserRequest();
+        try {
+            await page.focus(refreshButton);
+            await page.keyboard.press('Enter');
+            await pause.reached;
+            await expectCancellable(page);
+            await page.focus(cancelButton);
+            await page.keyboard.press('Enter');
+            await page.waitForSelector(refreshButton + ':enabled');
+            expect(await page.$(cancelButton)).toBeNull();
+            expect(await page.$('[data-refresh-stage]')).toBeNull();
+            expect(await page.$('[role="alert"]')).toBeNull();
+        } finally {
+            pause.release();
+        }
+    });
+
     it('uses popup-to-background messaging and persists the deterministic update', async () => {
         const page = await openSeededPopup(github, {
             data: appData([POPULATED_PRS[0]]),
@@ -283,13 +317,32 @@ describe('manual refresh journey', () => {
         github.resetRequests();
         const pause = github.pauseNextUserRequest();
         try {
+            const geometry = () =>
+                page.$$eval(
+                    '.popup-header button, [data-testid="last-checked"]',
+                    (elements) =>
+                        elements.map((element) => {
+                            const { x, y, width, height } =
+                                element.getBoundingClientRect();
+                            return { x, y, width, height };
+                        })
+                );
+            expect(await page.$(cancelButton)).toBeNull();
+            const idle = await geometry();
             await page.click(refreshButton);
             await pause.reached;
-            await page.waitForSelector(`${refreshButton}[aria-busy="true"]`);
-            expect(await page.$(`${refreshButton}:disabled`)).not.toBeNull();
+            await expectCancellable(page);
+            expect(await geometry()).toEqual(idle);
+            await page.$eval(cancelButton, (button) =>
+                button.dispatchEvent(
+                    new MouseEvent('click', { bubbles: true, detail: 2 })
+                )
+            );
             expect(await page.$('.pr-loading')).toBeNull();
             await waitForText(page, 'li', POPULATED_PRS[0].title);
-            expect(await page.$('.refresh-in-progress')).not.toBeNull();
+            expect(
+                await page.$(cancelButton + ' svg[aria-hidden="true"]')
+            ).not.toBeNull();
             expect(
                 await page.$$eval(refreshSweep, (sweeps) =>
                     sweeps.map((sweep) => ({
@@ -326,7 +379,7 @@ describe('manual refresh journey', () => {
             ).toBe('none');
             expect(
                 await page.$eval(
-                    '.refresh-in-progress',
+                    cancelButton + ' svg',
                     (icon) => getComputedStyle(icon).animationName
                 )
             ).toBe('none');
@@ -365,8 +418,8 @@ describe('manual refresh journey', () => {
             await pause.reached;
             await waitForText(page, 'li', POPULATED_PRS[0].title);
             await setQueryInput(page, nextQuery);
-            for (const control of [refreshButton, saveQuery])
-                expect(await page.$(`${control}:disabled`)).not.toBeNull();
+            await expectCancellable(page);
+            expect(await page.$(`${saveQuery}:disabled`)).not.toBeNull();
             expect(await page.$(`${resetQuery}:enabled`)).not.toBeNull();
 
             // Search, filters and sort still operate on the cached cards.
@@ -402,9 +455,7 @@ describe('manual refresh journey', () => {
         try {
             await page.click(saveQuery);
             await save.reached;
-            await page.waitForSelector(
-                `${refreshButton}:disabled[aria-busy="true"]`
-            );
+            await expectCancellable(page);
             await setQueryInput(page, 'is:open is:pr org:another');
             expect(await page.$(`${saveQuery}:disabled`)).not.toBeNull();
             expect(await page.$(`${resetQuery}:enabled`)).not.toBeNull();
@@ -430,9 +481,7 @@ describe('manual refresh journey', () => {
         try {
             await page.click(resetQuery);
             await reset.reached;
-            await page.waitForSelector(
-                `${refreshButton}:disabled[aria-busy="true"]`
-            );
+            await expectCancellable(page);
             await setQueryInput(page, savedQuery);
             expect(await page.$(`${saveQuery}:disabled`)).not.toBeNull();
             expect(
@@ -675,9 +724,7 @@ describe('manual refresh journey', () => {
             try {
                 await page.click(refreshButton);
                 await pause.reached;
-                await page.waitForSelector(
-                    `${refreshButton}[aria-busy="true"]`
-                );
+                await expectCancellable(page);
                 await waitForText(
                     page,
                     '[role="status"]',
@@ -706,16 +753,18 @@ describe('manual refresh journey', () => {
                 ).toEqual([2400]);
                 expect(
                     await page.$eval(
-                        '.refresh-in-progress',
+                        cancelButton + ' svg',
                         (icon) => getComputedStyle(icon).animationName
                     )
-                ).toBe('spin');
+                ).toBe('none');
             } finally {
                 pause.release();
             }
 
             await waitForDashboard(page);
             await waitForText(page, 'p', emptyMessage);
+            expect(await page.$(cancelButton)).toBeNull();
+            expect(await page.$(refreshButton + ':enabled')).not.toBeNull();
             if (searchStatus === 503) {
                 await waitForText(page, '[role="alert"]', '503');
             }

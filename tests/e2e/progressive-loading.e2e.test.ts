@@ -109,9 +109,10 @@ it('opens completed cards before the last CI response without publishing a parti
             { visible: true, timeout: 5000 }
         );
         expect(await page.$('[data-pr-id="1040"]')).toBeNull();
-        expect(await page.$(`${refresh}[aria-busy="true"]`)).not.toBeNull();
+        expect(await page.$(refresh)).toBeNull();
+        expect(await page.$(cancel)).not.toBeNull();
         expect(await page.$('.pr-loading')).toBeNull();
-        expect(await page.$('.refresh-in-progress')).not.toBeNull();
+        expect(await page.$('[data-refresh-stage="load"]')).not.toBeNull();
         expect(
             await page.$eval(
                 '[data-testid="last-checked"]',
@@ -194,7 +195,8 @@ it('replays completed cards on reopening without a second fetch or waiting for t
         await page.close();
         page = await openExtensionPopup();
         await waitForText(page, summary, '7 PRs so far');
-        expect(await page.$(`${refresh}[aria-busy="true"]`)).not.toBeNull();
+        expect(await page.$(refresh)).toBeNull();
+        expect(await page.$(cancel)).not.toBeNull();
         expect(await readAppData(page)).toEqual(emptyData());
         expect(github.requests).toHaveLength(26);
     } finally {
@@ -653,7 +655,7 @@ it('previews a default dashboard after password entry with no saved app data', a
     expect(github.requests).toHaveLength(16);
 });
 
-const cancel = '[aria-label="Cancel refresh"]';
+const cancel = '.popup-header [aria-label="Cancel refresh"]';
 const resume = '[aria-label="Resume search"]';
 const reset = '[aria-label="Reset to default search"]';
 const proceed = '[aria-label="Continue large search"]';
@@ -683,7 +685,11 @@ it('declines a large replacement before page two, preserves the cache and only a
     await page.close();
     page = await openExtensionPopup();
     await page.waitForSelector(proceed);
-    await page.click('[aria-label="Cancel large search"]');
+    expect(await page.$(cancel)).toBeNull();
+    expect(await page.$(refresh + ':disabled')).not.toBeNull();
+    await page.click(
+        '.filter-bar-container [aria-label="Cancel large search"]'
+    );
     await page.waitForSelector(resume);
     expect(github.requests).toHaveLength(2);
     expect(await cardIds()).toEqual([1001]);
@@ -778,6 +784,8 @@ it.each(['discovery', 'enrichment', 'reset'])(
                     '5 of 250'
                 );
                 expect(await cardIds()).toHaveLength(5);
+                expect(await page.$(cancel + ':enabled')).not.toBeNull();
+                expect(await page.$(refresh)).toBeNull();
             }
             const dispatched = github.requests.length;
             if (stage === 'reset') {
@@ -811,6 +819,8 @@ it.each(['discovery', 'enrichment', 'reset'])(
             await page.close();
             page = await openExtensionPopup();
             await page.waitForSelector(resume);
+            expect(await page.$(cancel)).toBeNull();
+            expect(await page.$(refresh + ':disabled')).not.toBeNull();
             const paused = await readAppData(page);
             expect(paused.preferences?.customQuery).toBe(broad);
             expect(paused.pullRequests).toEqual([]);

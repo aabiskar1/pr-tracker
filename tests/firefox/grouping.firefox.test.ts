@@ -409,10 +409,18 @@ it('confirms, reopens, cancels and resets a saved broad search in the Firefox to
                         `sendAsyncMessage('grouping-result', [
                             popup.querySelector('[data-refresh-stage]')?.textContent,
                             popup.querySelectorAll('[data-pr-id]').length,
-                            popup.documentElement.scrollWidth <= content.innerWidth
+                            popup.documentElement.scrollWidth <= content.innerWidth,
+                            !!popup.querySelector('.popup-header [aria-label="Cancel refresh"]:enabled'),
+                            !popup.querySelector('[aria-label="Refresh Pull Requests"]')
                         ]);`
                     )
-                ).toEqual(['Loading pull requests… 5 of 250', 3, true]);
+                ).toEqual([
+                    'Loading pull requests… 5 of 250',
+                    3,
+                    true,
+                    true,
+                    true,
+                ]);
             },
             { timeout: 5000 }
         );

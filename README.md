@@ -129,7 +129,8 @@ more pages or loading PR details. **Continue** remembers your choice for the
 current search. GitHub returns at most 1,000 results per search. Loading a
 large list can take time and use a substantial part of your GitHub API quota.
 
-During a refresh, the results row shows the current stage and **Cancel**.
+During a refresh, the results row shows the current stage. **Cancel** replaces
+**Refresh** in the header while you can stop the check.
 The loading count tracks PRs processed before local filters. Closing
 the popup leaves the refresh running. Reopen it to check progress or cancel.
 
